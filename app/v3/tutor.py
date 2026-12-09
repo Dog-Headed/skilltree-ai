@@ -1,6 +1,6 @@
 """Subject-neutral teaching with public sources and one bounded repair.
 
-This function proposes teaching text only. Its caller owns project authority,
+This function proposes teaching text and optional, read-only learning aids. Its caller owns project authority,
 history persistence, and node selection. It cannot execute tools, create an
 assessment, change a learning mode, or record a completion.
 """
@@ -13,7 +13,7 @@ from typing import Any, Literal
 
 from langchain_core.exceptions import OutputParserException
 from langchain_core.messages import HumanMessage, SystemMessage
-from pydantic import Field, ValidationError, field_validator
+from pydantic import Field, ValidationError, field_validator, model_serializer
 
 from app.services.llm import (
     ModelCallBudget, ModelOutputValidationError, RepairContext,
@@ -27,6 +27,7 @@ from app.v3.contracts import (
 )
 from app.v3.materials import ContextBudgetExceeded, json_data
 from app.v3.tutor_feedback import TutorFeedback
+from app.v3.teaching_ui import can_use_ess, compile_teaching_ui, teaching_rules
 
 TUTOR_PROMPT_VERSION = "v3-day2-fidelity-2"
 TutorMode = Literal["normal", "qa", "remediate", "review", "exploration"]
@@ -356,6 +357,15 @@ class TutorReply(ContractModel):
     text: str = Field(min_length=1, max_length=8000)
     citations: list[SourceCitation] = Field(default_factory=list, max_length=100)
     exploration: bool
+    teaching_aids: Any = Field(default=None, exclude=True)
+    teaching_ui: dict[str, Any] | None = None
+
+    @model_serializer(mode="wrap")
+    def omit_absent_ui(self, handler):
+        data = handler(self)
+        if data.get("teaching_ui") is None:
+            data.pop("teaching_ui", None)
+        return data
 
     @field_validator("text")
     @classmethod
@@ -545,7 +555,8 @@ def _validate_budget(budget):
 
 def generate_tutor_reply(*, profile, node, mode: TutorMode, contexts: list, history: list[dict],
                          question: str | None = None, llm=None, budget: ModelCallBudget | None = None,
-                         feedback: TutorFeedback | None = None, validate_public_reply=None) -> TutorReply:
+                         feedback: TutorFeedback | None = None, validate_public_reply=None,
+                         interactive: bool = False) -> TutorReply:
     """Generate public teaching using the caller's persistent logical budget.
 
     Context dictionaries are trusted service outputs, not browser-supplied
@@ -571,12 +582,26 @@ def generate_tutor_reply(*, profile, node, mode: TutorMode, contexts: list, hist
             raise ValueError('本轮反馈不能用于其它项目、普通教学或探索')
         if (mode=='remediate' and feedback.node_id!=node.node_id) or (mode=='review' and feedback.review_node_id!=node.node_id):
             raise ValueError('反馈不属于当前补弱或先修回顾节点')
+    interactive = interactive and not exploration and mode in {"normal", "qa"} and validate_public_reply is None
+    allow_ess = interactive and can_use_ess(node)
+    reply_doc = TutorReply.model_json_schema()
+    for field in ("teaching_aids", "teaching_ui"):
+        reply_doc["properties"].pop(field, None)
+    if interactive:
+        reply_doc["properties"]["teaching_aids"] = {"type": "array", "maxItems": 3}
     recent = recent_complete_tutor_rounds(history, node.node_id, limit=SERVER_LIMITS.tutor_history_turns)
     data = {"data_kind": "tutor_input", "profile": profile.model_dump(), "node": node.model_dump(),
             "mode": mode, "exploration": exploration, "teaching_contexts": parsed,
-            "history": recent, "question": question, "tutor_reply_schema": TutorReply.model_json_schema(),
+            "history": recent, "question": question, "tutor_reply_schema": reply_doc,
             "remediation_feedback": feedback.model_dump() if feedback is not None else None,
             "history_limit": "至多当前节点最近6轮完整对话；额度不足时只移除最旧的完整轮次"}
+    if interactive:
+        data["teaching_ui_rules"] = teaching_rules(allow_ess)
+        # Optional UI never consumes the reserve required for the original text.
+        if sum(len(str(m.content)) for m in _messages(data, enforce_limit=False)) + _REPAIR_RESERVE > SERVER_LIMITS.max_context_characters:
+            data.pop("teaching_ui_rules")
+            reply_doc["properties"].pop("teaching_aids", None)
+            interactive = False
     # Reserve room for bounded validation feedback. Never split a dialogue round
     # or source block; source/schema overflow gets an explicit exit.
     while sum(len(str(message.content)) for message in _messages(data, enforce_limit=False)) + _REPAIR_RESERVE > SERVER_LIMITS.max_context_characters:
@@ -614,6 +639,10 @@ def generate_tutor_reply(*, profile, node, mode: TutorMode, contexts: list, hist
             if has_ungrounded_policy_assertion(reply.text, corpus):
                 raise ValueError("Tutor不得把资料未规定的起算、截止日期算法、处罚或审批说成制度事实；请区分原文、解释与带假设的例子")
             if validate_public_reply is not None:validate_public_reply(reply)
+            # Rebuild any public spec on the server; discard any model-supplied spec.
+            ui = compile_teaching_ui(reply.teaching_aids, allow_ess=allow_ess,
+                text_allowed=lambda text: not has_completion_claim(text) and not has_ungrounded_policy_assertion(text, corpus)) if interactive else None
+            reply = TutorReply(text=reply.text, citations=reply.citations, exploration=reply.exploration, teaching_ui=ui)
             if exploration:
                 prefix = "【探索学习】以下是模型辅助讲解，可能存在不确定性；"
                 prefix += "尚无课程资料可供核验。" if not parsed else "仅在所附资料范围内参考。"

@@ -5,6 +5,7 @@ import json
 from .contracts import PublicSource, SourceDocument
 from .project_management import metadata, require_visible
 from .tutor_feedback import PrivateFeedbackFilter
+from .teaching_ui import VERSION as LESSON_UI_VERSION, enabled as interactive_enabled
 
 
 def source_documents(repo,pid):
@@ -68,8 +69,16 @@ def project_view(repo,base):
     # graph. Opening or refreshing it does not run Tutor.
     if not view.get('learning_runtime_ready') and p['lifecycle'] in ('learning','exploring') and not view.get('recovery_required'):
         view['allowed_actions']=['begin']
+    def public_tutor_ui(reply):
+        value=reply.get('teaching_ui')
+        return ({'teaching_ui': value} if interactive_enabled() and isinstance(value,dict)
+                and value.get('version')==LESSON_UI_VERSION else {})
     tutor=view.get('tutor')
-    if tutor:tutor['citations']=citations(tutor.get('citations',[]))
+    if isinstance(tutor,dict):
+        visible_ui=public_tutor_ui(tutor)
+        tutor.pop('teaching_ui',None)
+        tutor.update(visible_ui)
+        tutor['citations']=citations(tutor.get('citations',[]))
     # Derive a feedback panel even when a pass has already moved the session to
     # the next node and cleared current_assessment_id.
     aid=view.get('assessment_id')
@@ -104,6 +113,6 @@ def project_view(repo,base):
         node_id=view.get('review_node_id') or view.get('current_node_id')
         for row in repo.conn.execute('SELECT question,reply_json FROM tutor_turns WHERE project_id=? AND node_id=? ORDER BY created_at,rowid',(pid,node_id)):
             reply=json.loads(row['reply_json'])
-            view['conversation'].append({'question':row['question'],'text':reply['text'],'citations':citations(reply.get('citations',[]))})
+            view['conversation'].append({'question':row['question'],'text':reply['text'],'citations':citations(reply.get('citations',[])),**public_tutor_ui(reply)})
         view['conversation']=view['conversation'][-12:]
     return view

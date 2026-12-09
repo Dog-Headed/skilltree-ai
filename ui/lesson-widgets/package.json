@@ -1,0 +1,15 @@
+{
+  "name": "skilltree-lesson-widgets",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {"build": "node build.mjs"},
+  "dependencies": {
+    "@json-render/core": "0.24.0",
+    "@json-render/react": "0.24.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {"esbuild": "0.28.2"}
+}

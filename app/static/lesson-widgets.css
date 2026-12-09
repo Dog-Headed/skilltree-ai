@@ -1,0 +1,34 @@
+.tutor-aids-host[hidden],.tutor-aids-host:empty{display:none}
+.lesson-aids{display:grid;gap:9px;margin:0 0 18px}
+.bubble .lesson-aids{margin:10px 0}
+.lesson-aid{border:1px solid var(--line);border-radius:11px;padding:12px 14px;background:color-mix(in srgb,var(--leaf-soft) 33%,var(--sheet));min-width:0;color:var(--text);overflow-wrap:anywhere}
+.lesson-aid-kicker{color:var(--leaf-deep);font:700 11px/1.45 var(--font);letter-spacing:.09em;margin-bottom:4px}
+.lesson-aid h3{font-size:18px;line-height:1.35;margin:0 0 8px}
+.lesson-aid p{font-size:13px;margin:5px 0;line-height:1.55;color:var(--muted)}
+.aid-options{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
+.aid-choice{padding:5px 10px;min-height:34px;border:1px solid var(--line);border-radius:7px;background:var(--sheet);color:var(--text);font:650 12px/1.35 var(--font);text-align:left;cursor:pointer}
+.aid-choice[aria-pressed=true]{background:var(--leaf-deep);border-color:var(--leaf-deep);color:var(--sheet)}
+.aid-choice:focus-visible,.aid-slider input:focus-visible{outline:2px solid var(--amber);outline-offset:2px}
+.aid-options.practice{display:grid;gap:5px}
+.lesson-aid .aid-explanation{padding:8px 10px;border-radius:6px;background:var(--leaf-soft);color:var(--text)}
+.aid-ess-grid{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,.8fr);gap:8px;align-items:stretch}
+.aid-weights,.aid-ess-value{border:1px solid var(--line);border-radius:8px;padding:8px 10px;min-width:0;background:var(--sheet)}
+.aid-particles{margin:0 0 6px}
+.aid-particles .aid-choice{text-align:center;min-width:36px;min-height:32px}
+.aid-slider{font-weight:650;font-size:12px;display:block}
+.aid-slider input{display:block;width:100%;height:24px;min-width:0;margin:2px 0 3px;accent-color:var(--leaf-deep)}
+.aid-bars{display:grid;gap:3px}.aid-bar-row{display:grid;grid-template-columns:15px minmax(0,1fr) minmax(41px,auto);gap:4px;align-items:center;font:550 10px/1.4 var(--mono);color:var(--muted)}
+.aid-bar-row meter{width:100%;height:8px}
+.aid-ess-value{background:var(--leaf-soft);display:flex;flex-direction:column;justify-content:center}
+.aid-ess-value.under{background:color-mix(in srgb,var(--amber) 13%,var(--sheet))}
+.aid-ess-value small{color:var(--leaf-deep);font-size:11px}
+.aid-ess-value strong{color:var(--text);font:800 clamp(22px,7vw,37px)/1.22 var(--mono);letter-spacing:-.06em}
+.aid-ess-value span{color:var(--muted);font:11px var(--mono)}
+.lesson-aid .aid-ess-value p,.lesson-aid .aid-fineprint{font-size:11px}
+@media(max-width:420px){.lesson-aid{padding:10px}.aid-ess-grid{gap:5px}.aid-weights,.aid-ess-value{padding:7px}.aid-choice{min-height:38px}}
+@media(max-width:320px){.aid-ess-grid{grid-template-columns:minmax(0,1fr)}}
+.lesson-aids:empty{display:none}
+@media(max-width:600px){
+  .study-desk:has(.lesson-aid) .desk-main{order:-1}
+  .lesson-sheet:has(.lesson-aid) .composer{position:static}
+}

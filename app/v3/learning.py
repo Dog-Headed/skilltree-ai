@@ -320,6 +320,7 @@ class LearningService:
             return {}
 
         def teach(state):
+            from .teaching_ui import enabled as interactive_enabled
             pid=state['project_id']
             with LearningRepository(self.paths) as repo:
                 p=repo.get_project(pid);s=repo.session(pid)
@@ -334,7 +335,7 @@ class LearningService:
             if feedback is not None:data['remediation_feedback']=feedback.model_dump()
             result=self._task(pid,'tutor:'+s['tutor_request_id'],data,tutor.TutorReply,
                 lambda model,budget:tutor.generate_tutor_reply(profile=profile,node=node,mode=s['mode'],contexts=contexts,
-                    history=history,question=s['question'],llm=model,budget=budget,feedback=feedback,validate_public_reply=validate_reply))
+                    history=history,question=s['question'],llm=model,budget=budget,feedback=feedback,validate_public_reply=validate_reply,interactive=interactive_enabled()))
             with LearningRepository(self.paths) as repo: repo.save_tutor(pid,node.node_id,s['tutor_request_id'],s['question'],result)
             return {}
 

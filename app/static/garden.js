@@ -8,6 +8,23 @@ window.SkillTreeGarden = function (ctx) {
   let screen = 'learn';
   let project = null;
   let routing = false;
+  let lessonRenderer, lessonAsset;
+  function teachingAids(payload) {
+    if (payload?.version !== 'lesson-ui-1' || !payload.spec) return null;
+    const host=el('div',{class:'tutor-aids-host',hidden:true});
+    queueMicrotask(async () => {
+      if (!host.isConnected) return;
+      try {
+        lessonRenderer=await (lessonAsset ||= import('/assets/lesson-widgets.js'));
+        if (host.isConnected && lessonRenderer.mount(host,payload.spec)) host.hidden=false;
+      } catch {
+        // The original lesson and citations are always present. Asset failures are non-fatal.
+        lessonAsset=null;
+      }
+    });
+    return host;
+  }
+  function clearTeachingAids() { lessonRenderer?.unmountAll(); }
   const statusNames = {passed: '已长成', current: '正在学', available: '可以学', locked: '尚未解锁'};
   const idOf = n => n.node_id || n.id;
   const statusOf = (n, view) => list(view.completed_node_ids).includes(idOf(n)) || n.passed ? 'passed' : n.status || (idOf(n) === view.current_node_id ? 'current' : 'locked');
@@ -358,11 +375,13 @@ window.SkillTreeGarden = function (ctx) {
     const turns=list(view.conversation),opening=[...turns].reverse().find(t=>!t.question),asked=turns.filter(t=>t.question);
     const tutorText=typeof view.tutor==='string'?view.tutor:view.tutor?.text;
     const lessonText=opening?.text||(!asked.length?tutorText:null);
-    if(lessonText)card.append(el('div',{class:'lesson-body'},markdown(lessonText),citationButtons(opening?opening.citations:view.tutor?.citations,view)));
+    if(lessonText)card.append(el('div',{class:'lesson-body'},
+      teachingAids(opening?opening.teaching_ui:view.tutor?.teaching_ui),
+      markdown(lessonText),citationButtons(opening?opening.citations:view.tutor?.citations,view)));
     else if(!asked.length)card.append(el('p',{class:'muted',text:'讲解还没有准备好，可以点“刷新状态”看看。'}));
     if(asked.length){
       const thread=el('section',{class:'dialogue','aria-label':'追问记录'},el('h3',{text:'你的追问'}));
-      for(const t of asked)thread.append(el('div',{class:'bubble me'},el('span',{class:'who',text:'我'}),el('p',{text:t.question})),el('div',{class:'bubble tutor'},el('span',{class:'who',text:'讲解'}),markdown(t.text),citationButtons(t.citations,view)));
+      for(const t of asked)thread.append(el('div',{class:'bubble me'},el('span',{class:'who',text:'我'}),el('p',{text:t.question})),el('div',{class:'bubble tutor'},el('span',{class:'who',text:'讲解'}),markdown(t.text),teachingAids(t.teaching_ui),citationButtons(t.citations,view)));
       card.append(thread);
     }
     if(allowed('ask')){
@@ -455,5 +474,5 @@ window.SkillTreeGarden = function (ctx) {
     window.addEventListener('hashchange',readRoute);
     matchMedia('(max-width:600px)').addEventListener('change',()=>{if(!state.busy)ctx.render();});
   }
-  return {shell,home,lesson,prepare,afterWrite,init,readRoute,navigate,graph,syncRoute};
+  return {shell,home,lesson,prepare,afterWrite,init,readRoute,navigate,graph,syncRoute,clearTeachingAids};
 };

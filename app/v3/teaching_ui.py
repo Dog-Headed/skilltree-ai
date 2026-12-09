@@ -1,0 +1,119 @@
+"""Turn optional Tutor suggestions into a read-only json-render spec.
+
+The model never writes a spec, component names, events, state, or bindings
+directly. Old turns and a rejected suggestion both remain ordinary lessons.
+"""
+import os
+from typing import Annotated, Literal
+from pydantic import Field, StringConstraints, TypeAdapter, ValidationError
+from .contracts import ContractModel
+
+VERSION = "lesson-ui-1"
+Title = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=56)]
+Body = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=260)]
+Option = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=96)]
+
+
+def enabled():
+    return os.getenv("SKILLTREE_INTERACTIVE_TUTOR", "1").strip().lower() not in {"0", "false", "off"}
+
+
+class Panel(ContractModel):
+    title: Title
+    body: Body
+
+
+class Steps(ContractModel):
+    kind: Literal["steps"]
+    title: Title
+    items: list[Panel] = Field(min_length=2, max_length=4)
+
+
+class Compare(ContractModel):
+    kind: Literal["compare"]
+    title: Title
+    items: list[Panel] = Field(min_length=2, max_length=3)
+
+
+class Practice(ContractModel):
+    kind: Literal["practice"]
+    title: Title
+    question: Body
+    options: list[Option] = Field(min_length=3, max_length=3)
+    correct: int = Field(ge=0, le=2)
+    explanation: Body
+
+
+class Ess(ContractModel):
+    kind: Literal["ess"]
+    title: Title
+    instruction: Body
+
+
+_CARD = TypeAdapter(Annotated[Steps | Compare | Practice | Ess, Field(discriminator="kind")])
+_ROOT = "lesson"
+_COMPONENTS = {"steps": "LessonSteps", "compare": "LessonCompare",
+               "practice": "LessonPractice", "ess": "EssLab"}
+
+
+def can_use_ess(node):
+    subject = " ".join([node.title, node.description, *(obj.observable_outcome for obj in node.objectives)]).lower()
+    return ("ess" in subject or "有效样本量" in subject) and ("权重" in subject or "粒子" in subject)
+
+
+def teaching_rules(allow_ess):
+    rule = (
+        "可选教学卡 teaching_aids：最多3张，每类最多1张。简单定义或一句话能讲清的追问，返回[]；"
+        "只有点击、对照或试做能让理解更容易才出卡。完整文字讲解和原引用必须仍可独立使用。"
+        "卡片同正文一样，只依据本轮教学材料；假设要标明。没有依据宁可不生成。"
+        "不能声称学员已通过，不能生成链接、代码、工具调用、组件树或成绩。"
+        "卡片形状（只填所选种类的字段）：steps 为 {kind:'steps',title,items:[{title,body},...]}，2至4步；"
+        "compare 同形状，2至3种可对照的情形；"
+        "practice 为 {kind:'practice',title,question,options:[3条不同选项],correct:从0数的答案位置,explanation}，"
+        "仅限教学自检，与正式小测无关，用资料支持的新例子，不复用正文答案。"
+    )
+    if allow_ess:
+        rule += ("本节直接涉及粒子权重与有效样本量，允许添加 {kind:'ess',title,instruction}，"
+                 "组件可拖动并比较旧例、平均和集中，ESS 由前端按归一化权重重算。建议优先使用。"
+                 "在三个粒子的示例阈值中，(3/4,1/6,1/12) 的 ESS≈1.67，大于1.50，不触发严格小于的重采样条件；"
+                 "低 ESS 只说明权重集中，不等于后验一定错。")
+    return rule
+
+
+def _strings(value):
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, list):
+        for item in value:
+            yield from _strings(item)
+    elif isinstance(value, dict):
+        for item in value.values():
+            yield from _strings(item)
+
+
+def compile_teaching_ui(raw, *, allow_ess=False, text_allowed=lambda _: True):
+    """Fail open to text, not to arbitrary UI. Never ask the model to repair a card."""
+    if not isinstance(raw, list) or not 1 <= len(raw) <= 3:
+        return None
+    children, elements, seen = [], {}, set()
+    for value in raw:
+        try:
+            card = _CARD.validate_python(value)
+        except (ValidationError, ValueError, TypeError):
+            continue
+        if card.kind in seen or card.kind == "ess" and not allow_ess:
+            continue
+        if card.kind == "practice" and len(set(card.options)) != len(card.options):
+            continue
+        props = card.model_dump(exclude={"kind"})
+        prose = list(_strings(props))
+        if not all(text_allowed(item) for item in prose) or not text_allowed("。".join(prose)):
+            continue
+        seen.add(card.kind)
+        key = f"aid-{len(children)+1}"
+        children.append(key)
+        elements[key] = {"type": _COMPONENTS[card.kind], "props": props, "children": []}
+    if not children:
+        return None
+    return {"version": VERSION, "spec": {"root": _ROOT, "elements": {
+        _ROOT: {"type": "LessonAids", "props": {}, "children": children}, **elements}}}

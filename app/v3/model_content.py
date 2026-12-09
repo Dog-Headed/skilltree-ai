@@ -7,7 +7,7 @@ score policy, ownership, evidence authorization or logical request budget.
 from copy import deepcopy
 from dataclasses import dataclass
 import json
-from typing import Literal
+from typing import Any, Literal
 
 from langchain_core.exceptions import OutputParserException
 from langchain_core.messages import HumanMessage, SystemMessage
@@ -302,14 +302,19 @@ def _tutor(payload):
                 citations[short] = {k: citation[k] for k in ('source_id', 'source_version', 'chunk_id')}
                 aliases[citation['chunk_id']] = short
     projection = Projection(aliases); projection.discover(payload)
+    fields = {}
+    if payload.get('teaching_ui_rules'):
+        # Optional malformed cards do not invalidate teaching text or trigger a retry.
+        fields['teaching_aids'] = (Any, None)
     schema = create_model('TutorContent', __base__=ContractModel, text=(str, Field(min_length=1, max_length=8000)),
-        citation_refs=(list[_literal(citations)], Field(default_factory=list, max_length=min(100, len(citations)))))
+        citation_refs=(list[_literal(citations)], Field(default_factory=list, max_length=min(100, len(citations)))), **fields)
     def assemble(content):
         return {'text': content['text'], 'citations': [citations[ref] for ref in content['citation_refs']],
-                'exploration': payload['exploration']}
+                'exploration': payload['exploration'], 'teaching_aids': content.get('teaching_aids')}
     wire = projection.data(payload); wire['allowed_citation_refs'] = list(citations)
+    ui_rule = ('可选输出 teaching_aids，必须按 teaching_ui_rules；不适合交互则留空。' if fields else '')
     return Binding(schema, wire, assemble, projection,
-        '本轮只输出text和citation_refs。引用按allowed_citation_refs选择b1等短标记；'
+        ui_rule + '输出text和citation_refs及本段声明的可选字段。引用按allowed_citation_refs选择b1等短标记；'
         '真实来源、版本和探索模式由程序绑定，不要输出citations、exploration、source_id或版本。正式教学必须引用本轮真实资料。')
 
 

@@ -32,3 +32,5 @@ work/day8/*
 *.key
 # Runtime worker leases contain no source and must stay outside Git.
 *.sqlite.worker.lock
+
+/ui/lesson-widgets/node_modules/

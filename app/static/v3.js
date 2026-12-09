@@ -734,6 +734,7 @@
       content = garden.prepare(state.view);
       if (['error', 'running', 'budget_exhausted'].includes(state.view.page_state)) content.prepend(recoveryCard(state.view));
     } else content = garden.lesson(state.view);
+    garden.clearTeachingAids();
     $('content').replaceChildren(content); busy(state.busy);
   }
   function capture() { return { project_id: state.view.project_id, pending_input_id: state.view.pending_input_id, draft_revision: state.view.draft_revision, assessment_id: state.view.assessment_id }; }

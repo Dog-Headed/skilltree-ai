@@ -36,6 +36,16 @@ Every node you pass grows a leaf.
 - **📚 Learn from your own material.** Paste text or import TXT/Markdown, plus PDF, Word, Excel and PowerPoint; lessons cite sources you can open. Without material, the AI drafts clearly labelled notes.
 - **💾 Close the laptop; your progress stays.** Learning facts and graph state live in SQLite. Request identities make retries safe: a network drop, a restart or a double click does not count an answer twice.
 
+## New: Streaming interactive lessons
+
+The first lesson and follow-up replies can show step-by-step cards, switchable comparisons, and ungraded quick checks. Text streams in place, and each complete, validated card appears in the same reply as it becomes available. Quick checks give feedback without counting as quiz attempts.
+
+SkillTree uses [Vercel json-render](https://github.com/vercel-labs/json-render) to draw these cards from validated data and a fixed set of components.
+
+<img src="docs/assets/readme/interactive-tutor.jpg" width="760" alt="SkillTree redstone lesson showing a switchable comparison and feedback from an ungraded quick check">
+
+<sub>Screenshot from a real redstone lesson: switch between input states, then try a quick check and see the explanation.</sub>
+
 ## How a learning session flows
 
 ```mermaid

@@ -90,6 +90,24 @@ def test_real_sse_reconnect_does_not_repeat_work_or_charge_quota(live):
     assert calls==['project1']
 
 
+
+def test_canonical_teaching_frame_precedes_done_even_on_immediate_finish(live):
+    _,release,_,client=live
+    c=client(1); job=submit(c)
+    with c.stream('GET','/jobs/'+job+'/events') as response:
+        lines=response.iter_lines()
+        for line in lines:
+            if line.startswith('data: ') and json.loads(line[6:]).get('text'):
+                release.set(); break
+        final=None
+        for line in lines:
+            if line=='event: done': break
+            if line.startswith('data: '):
+                value=json.loads(line[6:])
+                if value.get('state')=='completed':final=value
+        assert final=={'state':'completed','stage':'teaching','text':'公开讲解 project1'}
+
+
 def test_logout_closes_subscription_without_cancelling_the_job(live):
     gateway,release,calls,client=live;c=client(1);job=submit(c)
     with c.stream('GET','/jobs/'+job+'/events') as response:

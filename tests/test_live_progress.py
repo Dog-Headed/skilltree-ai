@@ -108,3 +108,48 @@ def test_real_sdk_stream_callback_receives_text_before_final_structured_reply():
     streamed=[row['text'] for row in values if row['text']]
     assert len(set(streamed))>=2 and all(text.startswith(prefix) and prefix!=text for prefix in streamed)
     assert result.text==text and result.citation_refs==['b1']
+
+
+def test_cards_preview_independently_and_retry_clears_them():
+    from app.v3.teaching_ui import compile_teaching_ui
+    compare={'kind':'compare','title':'看看两种结果','items':[{'title':'第一种','body':'结果是 1。'},{'title':'第二种','body':'结果是 0。'}]}
+    practice={'kind':'practice','title':'试一下','question':'一加一等于？','options':['1','2','3'],'correct':1,'explanation':'1 + 1 = 2。'}
+    frames=[]; reporter=LiveProgress(frames.append)
+    text='先看文字解释。'*18
+    with reporting(reporter),tutor_preview(True,has_completion_claim,compile_cards=compile_teaching_ui):
+        callback=tutor_callback()
+        def send(part):
+            callback.last_parse=0
+            callback.on_llm_new_token(part)
+            reporter.flush(True)
+        send(json.dumps({'text':text},ensure_ascii=False)[:-1])
+        assert frames[-1]['text'] and 'teaching_ui' not in frames[-1]
+        first=json.dumps(compare,ensure_ascii=False)
+        send(',"teaching_aids":['+first[:-1])
+        assert frames[-1]['assembling_cards'] and 'teaching_ui' not in frames[-1]
+        send(first[-1:]+',')
+        assert frames[-1]['teaching_ui']['spec']['elements']['lesson']['children']==['aid-1']
+        send(json.dumps(practice,ensure_ascii=False)+']}')
+        assert frames[-1]['teaching_ui']['spec']['elements']['lesson']['children']==['aid-1','aid-2']
+        assert 'assembling_cards' not in frames[-1]
+        discard_preview()
+        assert frames[-1]['stage']=='checking' and 'teaching_ui' not in frames[-1]
+        tutor_callback()
+        assert frames[-1]['generation']==2 and not frames[-1]['text']
+
+
+def test_only_validated_root_cards_are_forwarded_to_live_renderer():
+    from app.v3.teaching_ui import compile_teaching_ui
+    from app.services.live_progress import _complete_cards
+    unsafe={'kind':'compare','title':'测试','items':[{'title':'甲','body':'a'},{'title':'乙','body':'b'}],
+            'onClick':{'operation':'start_quiz'}}
+    nested=json.dumps({'citations':[{'teaching_aids':[unsafe]}],'text':'正常文本'})
+    assert _complete_cards(nested)==([],False)
+    frames=[]; reporter=LiveProgress(frames.append)
+    with reporting(reporter),tutor_preview(True,has_completion_claim,compile_cards=compile_teaching_ui):
+        tutor_callback().on_llm_new_token(json.dumps({'text':'正常讲解。'*20,'teaching_aids':[unsafe]}))
+    assert all('teaching_ui' not in frame and 'start_quiz' not in str(frame) for frame in frames)
+    with reporting(reporter),tutor_preview(True,has_completion_claim):
+        tutor_callback().on_llm_new_token(json.dumps({'teaching_aids':[unsafe],'text':'正常讲解。'*20}))
+        reporter.flush(True)
+    assert frames[-1]['text'] and 'teaching_ui' not in frames[-1]

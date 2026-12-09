@@ -15,6 +15,7 @@ class LiveProgress:
         self.publish = publish
         self.lock = threading.RLock()
         self.stage, self.text, self.generation = 'working', '', 0
+        self.ui, self.assembling = None, False
         self.last, self.dirty = 0.0, False
 
     def flush(self, force=False):
@@ -25,7 +26,10 @@ class LiveProgress:
             # A broken progress channel must not spend a model retry or fail a
             # valid learning operation. The canonical job remains authoritative.
             try:
-                self.publish({'stage':self.stage,'text':self.text,'generation':self.generation})
+                frame={'stage':self.stage,'text':self.text,'generation':self.generation}
+                if self.ui is not None:frame['teaching_ui']=self.ui
+                if self.assembling:frame['assembling_cards']=True
+                self.publish(frame)
             except Exception:
                 pass
 
@@ -34,26 +38,27 @@ class LiveProgress:
             return
         with self.lock:
             if stage != self.stage:
-                self.stage, self.text, self.dirty = stage, '', True
+                self.stage, self.text, self.ui, self.assembling, self.dirty = stage, '', None, False, True
                 self.flush(True)
 
     def begin_text(self):
         with self.lock:
-            self.stage, self.text = 'teaching', ''
+            self.stage, self.text, self.ui, self.assembling = 'teaching', '', None, False
             self.generation += 1; self.dirty = True; self.flush(True)
 
-    def update(self, text, force=False):
+    def update(self, text, force=False, *, ui=None, assembling=False):
         if not isinstance(text,str) or len(text)>8000 or any(0xD800<=ord(c)<=0xDFFF for c in text):
             return
         with self.lock:
-            if text != self.text:
-                self.text, self.dirty = text, True
-                self.flush(force)
+            ui_changed = (ui,assembling) != (self.ui,self.assembling)
+            if self.dirty or text != self.text or ui_changed:
+                self.text, self.ui, self.assembling, self.dirty = text, ui, assembling, True
+                self.flush(force or ui_changed)
 
     def discard(self):
         with self.lock:
-            if self.text or self.stage=='teaching':
-                self.text, self.stage, self.dirty = '', 'checking', True
+            if self.text or self.ui or self.stage=='teaching':
+                self.text, self.ui, self.assembling, self.stage, self.dirty = '', None, False, 'checking', True
                 self.flush(True)
 
 
@@ -65,8 +70,8 @@ def reporting(reporter):
 
 
 @contextmanager
-def tutor_preview(allowed, reject):
-    token=_preview.set(reject if allowed else None)
+def tutor_preview(allowed, reject, *, compile_cards=None):
+    token=_preview.set((reject,compile_cards) if allowed else None)
     try:yield
     finally:_preview.reset(token)
 
@@ -92,39 +97,80 @@ def discard_preview():
     if reporter:reporter.discard()
 
 
-def validated_tutor(text):
+def validated_tutor(text, *, ui=None):
     reporter=_reporter.get()
-    if reporter and _preview.get() is not None:reporter.update(text,True)
+    if reporter and _preview.get() is not None:reporter.update(text,True,ui=ui)
+
+
+def _object_pairs(pairs):
+    value = dict(pairs)
+    if len(value) != len(pairs):
+        raise ValueError('Duplicate keys cannot be previewed')
+    return value
+
+
+_DECODER = json.JSONDecoder(object_pairs_hook=_object_pairs)
+_PUBLIC_KEYS = {'text','citation_refs','citations','exploration','teaching_aids'}
+
+
+def _skip_space(s, i):
+    while i < len(s) and s[i].isspace(): i += 1
+    return i
+
+
+def _root_value(document, field):
+    """Return the span start of a known root field, never a nested match."""
+    s=document.lstrip()
+    fence=chr(96)*3
+    if s.startswith(fence+'json\n'):s=s[8:]
+    elif s.startswith(fence+'\n'):s=s[4:]
+    if not s.startswith('{'):return None
+    i=1; seen=set()
+    while True:
+        i=_skip_space(s,i)
+        try:key,i=_DECODER.raw_decode(s,i)
+        except (ValueError, RecursionError):return None
+        if not isinstance(key,str) or key not in _PUBLIC_KEYS or key in seen:return None
+        seen.add(key); i=_skip_space(s,i)
+        if s[i:i+1]!=':':return None
+        i=_skip_space(s,i+1)
+        if key==field:return s,i
+        try:_,i=_DECODER.raw_decode(s,i)
+        except (ValueError, RecursionError):return None
+        i=_skip_space(s,i)
+        if s[i:i+1]!=',':return None
+        i+=1
+
+
+def _complete_cards(document):
+    """Only fully decoded root-array entries can reach the UI compiler."""
+    root=_root_value(document,'teaching_aids')
+    if root is None:return [],False
+    s,i=root
+    if s[i:i+1]!='[':return [],False
+    cards=[];i+=1
+    while True:
+        i=_skip_space(s,i)
+        if s[i:i+1]==']':return cards,False
+        if len(cards)==3 and i<len(s):break
+        try:card,i=_DECODER.raw_decode(s,i)
+        except (ValueError,RecursionError):return cards,True
+        i=_skip_space(s,i)
+        if i==len(s) or s[i] in ',]':
+            cards.append(card)
+        else:
+            break
+        if i==len(s):return cards,True
+        if s[i]==']':return cards,False
+        i+=1
+    return [],False
 
 
 def text_prefix(document):
-    """Decode only a root public text string; never inspect nested text fields.
-
-    This is display-only parsing. It never closes a JSON object or provides a
-    substitute for strict parsing and business validation of the final reply.
-    """
-    s=document.lstrip()
-    if s.startswith('```json\n'):s=s[8:]
-    elif s.startswith('```\n'):s=s[4:]
-    if not s.startswith('{'):return None
-    decoder=json.JSONDecoder();i=1
-    def whitespace(pos):
-        while pos<len(s) and s[pos].isspace():pos+=1
-        return pos
-    while True:
-        i=whitespace(i)
-        try:key,end=decoder.raw_decode(s[i:])
-        except ValueError:return None
-        if not isinstance(key,str) or key not in {'text','citation_refs','citations','exploration'}:return None
-        i=whitespace(i+end)
-        if s[i:i+1]!=':':return None
-        i=whitespace(i+1)
-        if key=='text':break
-        try:_,end=decoder.raw_decode(s[i:])
-        except ValueError:return None
-        i=whitespace(i+end)
-        if s[i:i+1]!=',':return None
-        i+=1
+    """Decode only the root public text string, including an unfinished suffix."""
+    root=_root_value(document,'text')
+    if root is None:return None
+    s,i=root
     if s[i:i+1]!='"':return None
     i+=1;out=[];escapes={'"':'"','\\':'\\','/':'/','b':'\b','f':'\f','n':'\n','r':'\r','t':'\t'}
     while i<len(s):
@@ -152,13 +198,16 @@ def text_prefix(document):
 
 
 def tutor_callback():
-    reporter,reject=_reporter.get(),_preview.get()
-    if reporter is None or reject is None:return None
+    reporter,preview=_reporter.get(),_preview.get()
+    if reporter is None or preview is None:return None
+    reject,compile_cards=preview
     from langchain_core.callbacks import BaseCallbackHandler
     reporter.begin_text()
     class PublicTextCallback(BaseCallbackHandler):
         run_inline=True
-        def __init__(self):self.document='';self.disabled=False;self.last_parse=0.0
+        def __init__(self):
+            self.document='';self.disabled=False;self.last_parse=0.0
+            self.cards=[];self.ui=None
         def on_llm_new_token(self, token, **kwargs):
             if self.disabled or not isinstance(token,str):return
             self.document+=token
@@ -174,5 +223,11 @@ def tutor_callback():
                 self.disabled=True;reporter.discard();return
             # Keep a small suffix until validation so a forbidden completion
             # claim spanning chunks is detected before its full phrase appears.
-            reporter.update(text[:-64].rstrip() if len(text)>64 else '')
+            assembling=False
+            if compile_cards is not None:
+                cards,assembling=_complete_cards(self.document)
+                if cards != self.cards:
+                    self.cards=cards
+                    self.ui=compile_cards(cards)
+            reporter.update(text[:-64].rstrip() if len(text)>64 else '',ui=self.ui,assembling=assembling)
     return PublicTextCallback()

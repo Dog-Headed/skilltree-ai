@@ -147,13 +147,20 @@ class TextFallback extends React.Component {
 
 const roots = new Map();
 export function mount(host, spec) {
-  if (!valid(spec) || roots.has(host)) return false;
-  const root = createRoot(host);
-  roots.set(host, root);
+  if (!valid(spec)) return false;
+  let root = roots.get(host);
+  if (!root) {
+    root = createRoot(host);
+    roots.set(host, root);
+  }
   root.render(<TextFallback><JSONUIProvider registry={registry}>
     <Renderer spec={spec} registry={registry} />
   </JSONUIProvider></TextFallback>);
   return true;
+}
+export function unmount(host) {
+  roots.get(host)?.unmount();
+  roots.delete(host);
 }
 export function unmountAll() {
   for (const root of roots.values()) root.unmount();

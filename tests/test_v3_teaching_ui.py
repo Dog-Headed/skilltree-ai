@@ -86,3 +86,27 @@ def test_public_api_reload_and_off_switch_keep_text_and_do_not_advance(tmp_path,
         assert "teaching_ui" not in plain["conversation"][-1]
         assert plain["tutor"]["text"]==first["tutor"]["text"]
         assert model.call_counts["TutorReply"]==1
+
+
+@pytest.mark.parametrize("mode, cue", [
+    ("normal", "当前节点的首次讲解"),
+    ("qa", "一句话能讲清的追问，返回[]"),
+    ("remediate", None),
+    ("review", None),
+])
+def test_opening_prefers_grounded_card_without_forcing_cards_in_other_modes(mode, cue):
+    answer = tutor.FakeModel(tutor.reply(text=TEXT))
+    budget = ModelCallBudget()
+    result = tutor.generate(answer, mode=mode, question="什么是赋值？" if mode == "qa" else None,
+                            interactive=True, budget=budget)
+    rules = tutor.input_data(answer).get("teaching_ui_rules")
+    if cue:
+        assert cue in rules
+        assert "只依据本轮教学材料" in rules
+        assert ("先输出完整的 text" in rules) is (mode == "normal")
+        assert ("不需要等学员追问" in rules) is (mode == "normal")
+    else:
+        assert rules is None
+    # Unsupported/omitted UI never delays or invalidates a good text response.
+    assert result.text == TEXT and result.citations and result.teaching_ui is None
+    assert budget.request_count == 1

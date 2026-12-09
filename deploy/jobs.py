@@ -133,16 +133,25 @@ class JobStore:
 
     def publish_progress(self, job_id, account, payload):
         from app.services.live_progress import STAGES
-        if set(payload)!={'stage','text','generation'} or payload['stage'] not in STAGES:
+        required={'stage','text','generation'}
+        if not required <= payload.keys() <= required | {'teaching_ui','assembling_cards'} or payload['stage'] not in STAGES:
             return
         if not isinstance(payload['text'],str) or len(payload['text'])>8000 or type(payload['generation']) is not int:
             return
-        if payload['text'] and payload['stage']!='teaching':return
+        if (payload['text'] or payload.keys()-required) and payload['stage']!='teaching':return
+        if 'assembling_cards' in payload and type(payload['assembling_cards']) is not bool:return
+        if 'teaching_ui' in payload:
+            ui=payload['teaching_ui']
+            if not isinstance(ui,dict) or set(ui)!={'version','spec'} or ui['version']!='lesson-ui-1':return
+        try:
+            encoded=json.dumps(payload,ensure_ascii=False)
+            if len(encoded.encode())>61440:return
+        except (TypeError, ValueError, RecursionError):return
         with self.connect() as conn:
             conn.execute('''INSERT INTO deployment_job_progress(job_id,seq,payload)
                 SELECT id,1,? FROM deployment_jobs WHERE id=? AND account=? AND state='running'
                 ON CONFLICT(job_id) DO UPDATE SET seq=seq+1,payload=excluded.payload''',
-                (json.dumps(payload,ensure_ascii=False),job_id,account))
+                (encoded,job_id,account))
 
     def public_progress(self, job_id, account):
         with self.connect() as conn:

@@ -19,7 +19,7 @@ async def serve_events(gateway, scope, receive, send, job_id, account, token):
     connections[account]=connections.get(account,0)+1
 
     async def events():
-        start=heartbeat=authenticated=time.monotonic();last=None
+        start=heartbeat=authenticated=time.monotonic();last=None;last_frame=None
         yield 'retry: 1500\n\n'
         while time.monotonic()-start<1200 and not gateway.runner.stopping:
             now=time.monotonic()
@@ -31,6 +31,17 @@ async def serve_events(gateway, scope, receive, send, job_id, account, token):
             if job is None:
                 yield 'event: closed\ndata: {}\n\n';return
             if job['state'] not in ('queued','running'):
+                # If a last card and the job finish between polls, deliver the
+                # canonical teaching payload in the same slot before closing.
+                result=job.get('result')
+                tutor=result.get('tutor') if isinstance(result,dict) else None
+                if (job['state']=='completed' and isinstance(result,dict) and result.get('page_state') in ('learning','exploring')
+                        and last_frame and last_frame.get('stage')=='teaching'
+                        and (last_frame.get('text') or last_frame.get('assembling_cards') or last_frame.get('teaching_ui'))
+                        and isinstance(tutor,dict) and isinstance(tutor.get('text'),str)):
+                    final={'state':'completed','stage':'teaching','text':tutor['text']}
+                    if tutor.get('teaching_ui'):final['teaching_ui']=tutor['teaching_ui']
+                    yield 'event: progress\ndata: '+json.dumps(final,ensure_ascii=False,separators=(',',':'))+'\n\n'
                 yield 'event: done\ndata: '+json.dumps({'state':job['state']})+'\n\n';return
             progress=await asyncio.to_thread(gateway.jobs.public_progress,job_id,account)
             value={'state':job['state'],'position':job['position'],**(progress or {})}
@@ -39,7 +50,7 @@ async def serve_events(gateway, scope, receive, send, job_id, account, token):
                 # Each frame is a full bounded snapshot. Reconnection needs no
                 # replay of raw model tokens or a second inference request.
                 yield 'event: progress\ndata: '+encoded+'\n\n'
-                last=encoded;heartbeat=now
+                last=encoded;last_frame=value;heartbeat=now
             elif now-heartbeat>=10:
                 yield ': keepalive\n\n';heartbeat=now
             await asyncio.sleep(.25)

@@ -18,9 +18,19 @@ class SlowSynthetic(FakeLearningModel):
             value['text']='这是浏览器回归的合成讲解。<img src=x onerror="window.streamInjected=1">\n\n'+('变量像带标签的盒子，赋值会更新盒子里的内容。\n'*24)
             callback=tutor_callback()
             if callback:
-                raw=json.dumps(value,ensure_ascii=False)
-                for i in range(0,len(raw),18):callback.on_llm_new_token(raw[i:i+18]);time.sleep(.055)
-                time.sleep(1)
+                cards=[
+                    {'kind':'compare','title':'两个赋值结果','items':[{'title':'起初','body':'最初存的是 0。'},{'title':'赋值后','body':'现在读出的是 1。'}]},
+                    {'kind':'practice','title':'换一个值试试','question':'赋值为 2 后读出什么？','options':['0','1','2'],'correct':2,'explanation':'读取的是最后存进去的值。'},
+                ]
+                raw=json.dumps(value,ensure_ascii=False)[:-1]+',"teaching_aids":['
+                for i in range(0,len(raw),19):callback.on_llm_new_token(raw[i:i+19]);time.sleep(.055)
+                time.sleep(.4)
+                for i,card in enumerate(cards):
+                    raw=json.dumps(card,ensure_ascii=False)+(', ' if i==0 else ']')
+                    for off in range(0,len(raw),24):callback.on_llm_new_token(raw[off:off+24]);time.sleep(.06)
+                    time.sleep(1.25)
+                callback.on_llm_new_token('}')
+                value['teaching_aids']=cards
         return value
 
 

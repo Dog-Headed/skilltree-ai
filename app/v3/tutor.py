@@ -596,7 +596,7 @@ def generate_tutor_reply(*, profile, node, mode: TutorMode, contexts: list, hist
             "remediation_feedback": feedback.model_dump() if feedback is not None else None,
             "history_limit": "至多当前节点最近6轮完整对话；额度不足时只移除最旧的完整轮次"}
     if interactive:
-        data["teaching_ui_rules"] = teaching_rules(allow_ess)
+        data["teaching_ui_rules"] = teaching_rules(allow_ess, opening=mode == "normal")
         # Optional UI never consumes the reserve required for the original text.
         if sum(len(str(m.content)) for m in _messages(data, enforce_limit=False)) + _REPAIR_RESERVE > SERVER_LIMITS.max_context_characters:
             data.pop("teaching_ui_rules")
@@ -621,6 +621,12 @@ def generate_tutor_reply(*, profile, node, mode: TutorMode, contexts: list, hist
         except (ValidationError, OutputParserException) as exc:
             raise ModelOutputValidationError(f"Tutor结构化输出非法：{exc}") from exc
 
+    corpus = material_corpus_from_contexts(parsed)
+
+    def card_spec(cards):
+        return compile_teaching_ui(cards, allow_ess=allow_ess,
+            text_allowed=lambda text: not has_completion_claim(text) and not has_ungrounded_policy_assertion(text, corpus))
+
     def validate(raw: Any):
         try:
             if getattr(raw, "tool_calls", None) or getattr(raw, "invalid_tool_calls", None):
@@ -635,13 +641,11 @@ def generate_tutor_reply(*, profile, node, mode: TutorMode, contexts: list, hist
                 raise ValueError("正式教学必须引用实际教学资料")
             if has_completion_claim(reply.text):
                 raise ValueError("Tutor无权宣称已通过、已完成或已解锁")
-            corpus = material_corpus_from_contexts(parsed)
             if has_ungrounded_policy_assertion(reply.text, corpus):
                 raise ValueError("Tutor不得把资料未规定的起算、截止日期算法、处罚或审批说成制度事实；请区分原文、解释与带假设的例子")
             if validate_public_reply is not None:validate_public_reply(reply)
             # Rebuild any public spec on the server; discard any model-supplied spec.
-            ui = compile_teaching_ui(reply.teaching_aids, allow_ess=allow_ess,
-                text_allowed=lambda text: not has_completion_claim(text) and not has_ungrounded_policy_assertion(text, corpus)) if interactive else None
+            ui = card_spec(reply.teaching_aids) if interactive else None
             reply = TutorReply(text=reply.text, citations=reply.citations, exploration=reply.exploration, teaching_ui=ui)
             if exploration:
                 prefix = "【探索学习】以下是模型辅助讲解，可能存在不确定性；"
@@ -649,7 +653,7 @@ def generate_tutor_reply(*, profile, node, mode: TutorMode, contexts: list, hist
                 prefix += "不构成正式测评通过或依赖解锁。\n\n"
                 reply = TutorReply(text=prefix + reply.text, citations=reply.citations, exploration=True)
             from app.services.live_progress import validated_tutor
-            validated_tutor(reply.text)
+            validated_tutor(reply.text, ui=reply.teaching_ui)
             return reply
         except (ValidationError, ValueError) as exc:
             raise ModelOutputValidationError(f"Tutor输出校验失败：{exc}") from exc
@@ -658,7 +662,8 @@ def generate_tutor_reply(*, profile, node, mode: TutorMode, contexts: list, hist
     error_type = None
     try:
         from app.services.live_progress import tutor_preview
-        with tutor_preview(validate_public_reply is None and mode in {'normal','qa','exploration'}, has_completion_claim):
+        with tutor_preview(validate_public_reply is None and mode in {'normal','qa','exploration'},
+                           has_completion_claim, compile_cards=card_spec if interactive else None):
             return invoke_with_shared_budget(invoke_fn=invoke_once, validate_fn=validate, budget=budget,
                                              operation=f"v3_tutor:{TUTOR_PROMPT_VERSION}")
     except Exception as exc:

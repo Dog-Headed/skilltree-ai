@@ -9,22 +9,58 @@ window.SkillTreeGarden = function (ctx) {
   let project = null;
   let routing = false;
   let lessonRenderer, lessonAsset;
-  function teachingAids(payload) {
-    if (payload?.version !== 'lesson-ui-1' || !payload.spec) return null;
-    const host=el('div',{class:'tutor-aids-host',hidden:true});
+  const paints = new WeakMap();
+  function paintAids(host, payload) {
+    const spec=payload?.version==='lesson-ui-1' ? payload.spec : null;
+    const key=JSON.stringify(spec || null);
+    if (paints.get(host)===key) return;
+    paints.set(host,key);
+    if (!spec) { lessonRenderer?.unmount(host); host.hidden=true; return; }
     queueMicrotask(async () => {
       if (!host.isConnected) return;
       try {
         lessonRenderer=await (lessonAsset ||= import('/assets/lesson-widgets.js'));
-        if (host.isConnected && lessonRenderer.mount(host,payload.spec)) host.hidden=false;
+        if (host.isConnected && paints.get(host)===key) host.hidden=!lessonRenderer.mount(host,spec);
       } catch {
         // The original lesson and citations are always present. Asset failures are non-fatal.
         lessonAsset=null;
       }
     });
+  }
+  function teachingAids(payload) {
+    if (payload?.version!=='lesson-ui-1' || !payload.spec) return null;
+    const host=el('div',{class:'tutor-aids-host',hidden:true});
+    paintAids(host,payload);
     return host;
   }
   function clearTeachingAids() { lessonRenderer?.unmountAll(); }
+  function pendingReply(kind) {
+    return el('div',{id:'live-generation',class:kind==='opening'?'lesson-body live-generation':'bubble tutor live-generation'},
+      kind==='ask' ? el('span',{class:'who',text:'讲解'}) : null,
+      el('div',{id:'live-generation-text'}),
+      el('div',{id:'live-generation-aids',class:'tutor-aids-host',hidden:true,inert:true}),
+      el('p',{class:'live-generation-status',role:'status'},
+        el('span',{id:'live-generation-status',text:'正在准备讲解…'}),
+        el('small',{id:'live-generation-elapsed',class:'busy-elapsed'})));
+  }
+  function paintLive(frame) {
+    const reply=document.getElementById('live-generation');
+    if (!reply) return;
+    const body=document.getElementById('live-generation-text');
+    const text=frame?.stage==='teaching' && typeof frame.text==='string'?frame.text.slice(0,8000):'';
+    if (body.dataset.snapshot!==text) {
+      body.dataset.snapshot=text;
+      body.replaceChildren(...(text?[markdown(text)]:[]));
+    }
+    const ui=frame?.stage==='teaching'?frame.teaching_ui:null;
+    paintAids(document.getElementById('live-generation-aids'),ui);
+    const label=frame?.state==='queued'?'正在排队…':frame?.stage==='checking'?'正在校验讲解…':
+      frame?.assembling_cards?'正在生成互动卡…':ui?'正在确认讲解和卡片…':
+      text?'正在继续讲解…':'正在准备讲解…';
+    const status=document.getElementById('live-generation-status');
+    if (status.textContent!==label)status.textContent=label;
+  }
+  function openLiveLesson() { screen='learn'; syncRoute(); }
   const statusNames = {passed: '已长成', current: '正在学', available: '可以学', locked: '尚未解锁'};
   const idOf = n => n.node_id || n.id;
   const statusOf = (n, view) => list(view.completed_node_ids).includes(idOf(n)) || n.passed ? 'passed' : n.status || (idOf(n) === view.current_node_id ? 'current' : 'locked');
@@ -373,20 +409,23 @@ window.SkillTreeGarden = function (ctx) {
     if(view.profile?.learning_mode==='exploration')card.append(el('p',{class:'notice',text:'这门课暂时没有可评分的练习，可以继续提问和讨论。'}));
     // The opening lesson is the turn without a question; `tutor` is only the latest reply.
     const turns=list(view.conversation),opening=[...turns].reverse().find(t=>!t.question),asked=turns.filter(t=>t.question);
+    const pending=state.liveLesson?.projectId===view.project_id?state.liveLesson:null;
     const tutorText=typeof view.tutor==='string'?view.tutor:view.tutor?.text;
     const lessonText=opening?.text||(!asked.length?tutorText:null);
-    if(lessonText)card.append(el('div',{class:'lesson-body'},
-      teachingAids(opening?opening.teaching_ui:view.tutor?.teaching_ui),
-      markdown(lessonText),citationButtons(opening?opening.citations:view.tutor?.citations,view)));
+    if(pending?.kind==='opening')card.append(pendingReply('opening'));
+    else if(lessonText)card.append(el('div',{class:'lesson-body'},
+      markdown(lessonText),teachingAids(opening?opening.teaching_ui:view.tutor?.teaching_ui),
+      citationButtons(opening?opening.citations:view.tutor?.citations,view)));
     else if(!asked.length)card.append(el('p',{class:'muted',text:'讲解还没有准备好，可以点“刷新状态”看看。'}));
-    if(asked.length){
+    if(asked.length || pending?.kind==='ask'){
       const thread=el('section',{class:'dialogue','aria-label':'追问记录'},el('h3',{text:'你的追问'}));
       for(const t of asked)thread.append(el('div',{class:'bubble me'},el('span',{class:'who',text:'我'}),el('p',{text:t.question})),el('div',{class:'bubble tutor'},el('span',{class:'who',text:'讲解'}),markdown(t.text),teachingAids(t.teaching_ui),citationButtons(t.citations,view)));
+      if(pending?.kind==='ask')thread.append(el('div',{class:'bubble me'},el('span',{class:'who',text:'我'}),el('p',{text:pending.question})),pendingReply('ask'));
       card.append(thread);
     }
     if(allowed('ask')){
       const key='question-'+view.project_id,q=el('textarea',{name:'question',required:true,maxlength:4000,rows:2,placeholder:'哪里还不清楚？也可以举一个你自己的例子。','aria-label':'向 AI 追问'});
-      q.value=storage.read(key,'');q.addEventListener('input',()=>storage.write(key,q.value));
+      q.value=pending?.kind==='ask'?'':storage.read(key,'');q.addEventListener('input',()=>storage.write(key,q.value));
       const form=el('form',{class:'composer'},q,el('button',{type:'submit',class:'btn',text:actionLabels.ask,disabled:state.busy}));
       form.addEventListener('submit',async event=>{event.preventDefault();if(!state.busy&&form.reportValidity())await command('ask',{question:q.value.trim()},{busyText:'正在想怎么讲清楚…',after:()=>storage.remove(key)});});
       card.append(form);
@@ -474,5 +513,5 @@ window.SkillTreeGarden = function (ctx) {
     window.addEventListener('hashchange',readRoute);
     matchMedia('(max-width:600px)').addEventListener('change',()=>{if(!state.busy)ctx.render();});
   }
-  return {shell,home,lesson,prepare,afterWrite,init,readRoute,navigate,graph,syncRoute,clearTeachingAids};
+  return {shell,home,lesson,prepare,afterWrite,init,readRoute,navigate,graph,syncRoute,openLiveLesson,paintLive,clearTeachingAids};
 };

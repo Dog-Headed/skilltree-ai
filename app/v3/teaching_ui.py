@@ -61,10 +61,20 @@ def can_use_ess(node):
     return ("ess" in subject or "有效样本量" in subject) and ("权重" in subject or "粒子" in subject)
 
 
-def teaching_rules(allow_ess):
+def teaching_rules(allow_ess, *, opening=False):
+    if opening:
+        guidance = (
+            "这是当前节点的首次讲解。先输出完整的 text，再按本节的核心目标优先生成1张小卡，"
+            "不需要等学员追问。只要材料有两种可观察结果、可操作步骤或适合检验的新例子，即使是入门节点也应出卡。"
+            "状态或易混情况用 compare，操作过程用 steps，适合先猜再核对用 practice。"
+            "卡里要有切换后能发现的差别、实际步骤或反馈，不要只是把正文拆成按钮。"
+            "只有没有有用的互动或资料不足以支撑时，才返回[]。"
+        )
+    else:
+        guidance = "简单定义或一句话能讲清的追问，返回[]；只有点击、对照或试做能让理解更容易才出卡。"
     rule = (
-        "可选教学卡 teaching_aids：最多3张，每类最多1张。简单定义或一句话能讲清的追问，返回[]；"
-        "只有点击、对照或试做能让理解更容易才出卡。完整文字讲解和原引用必须仍可独立使用。"
+        "可选教学卡 teaching_aids：最多3张，每类最多1张。" + guidance +
+        "完整文字讲解和原引用必须仍可独立使用。"
         "卡片同正文一样，只依据本轮教学材料；假设要标明。没有依据宁可不生成。"
         "不能声称学员已通过，不能生成链接、代码、工具调用、组件树或成绩。"
         "卡片形状（只填所选种类的字段）：steps 为 {kind:'steps',title,items:[{title,body},...]}，2至4步；"

@@ -1,0 +1,8 @@
+Third-party notices
+
+The MIT license in LICENSE covers the SkillTree software and documentation
+owned by Dog-Headed. Third-party code, dependencies, and assets retain their
+own licenses and copyright notices.
+
+Bundled fonts: see the LICENSE-*.txt files in app/static/fonts/.
+Vercel json-render: see ui/lesson-widgets/LICENSE-json-render.

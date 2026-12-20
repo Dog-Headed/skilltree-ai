@@ -83,6 +83,7 @@ def teaching_rules(allow_ess, *, opening=False):
         guidance = "简单定义或一句话能讲清的追问，返回[]；只有点击、对照或试做能让理解更容易才出卡。"
     rule = (
         "可选教学卡 teaching_aids：最多3张，每类最多1张。" + guidance +
+        "若邀请学员选一项作答，用 practice 给出题目和三个选项，不在 text 里重复列选项。没有可靠答案时不猜。"
         "完整文字讲解和原引用必须仍可独立使用。"
         "卡片同正文一样，只依据本轮教学材料；假设要标明。没有依据宁可不生成。"
         "不能声称学员已通过，不能生成链接、代码、工具调用、组件树或成绩。"
@@ -110,6 +111,20 @@ def _strings(value):
     elif isinstance(value, dict):
         for item in value.values():
             yield from _strings(item)
+
+
+def learner_cards(ui, receipts=None):
+    """A live preview has no receipts. Historical replies stay intact on disk."""
+    if not ui:
+        return ui
+    from copy import deepcopy
+    visible = deepcopy(ui)
+    for element in visible.get("spec", {}).get("elements", {}).values():
+        kind = {"LessonPractice": "practice", "LessonMultiple": "multiple", "LessonFill": "fill"}.get(element["type"])
+        if kind and not (receipts or {}).get(kind):
+            for field in ("correct", "explanation"):
+                element["props"].pop(field, None)
+    return visible
 
 
 def compile_teaching_ui(raw, *, allow_ess=False, text_allowed=lambda _: True):

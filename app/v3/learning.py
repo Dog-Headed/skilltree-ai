@@ -28,7 +28,7 @@ from .tutor_feedback import build_tutor_feedback
 
 class PracticeAnswer(ContractModel):
     turn_id: str = Field(min_length=1,max_length=256)
-    kind: str = Field(pattern='^(practice|multiple|fill)$')
+    kind: str = Field(pattern='^(practice|multiple|fill|check)$')
     picks: list[int] = Field(min_length=1,max_length=2)
 
 
@@ -245,6 +245,14 @@ class LearningService:
                 if prior[0]!=fingerprint(event): raise ConflictError('Learning command changed')
                 return self.read(pid)
             view=self.read(pid);self._validate_input(view,event)
+            if event['action']=='return_to_teaching' and event.get('assessment_id'):
+                if (view['page_state']!='quiz' or view['assessment_id']!=event['assessment_id']
+                        or view.get('review_node_id') or event['pending_input_id'].startswith('error_')
+                        or (self.quiz_generation_mode!='selection-v1' and view['mode']=='remediate')
+                        or not repo.tutor_turns(pid,view['current_node_id'],limit=1)):
+                    raise ConflictError('No matching lesson for this assessment')
+                if repo.get_assessment(pid,event['assessment_id'])['node_id']!=view['current_node_id']:
+                    raise ConflictError('Assessment node changed')
             if event.get('practice_answer'):
                 repo.validate_practice(pid,view.get('review_node_id') or view['current_node_id'],event['practice_answer'])
             if event['action'] in ('retry','continue_with_new_budget'): raise ValueError('Use retry endpoint')
@@ -384,6 +392,8 @@ class LearningService:
                                 (prior and session['tutor_request_id']!=e['request_id'])) and (
                                 self.quiz_generation_mode=='selection-v1' or session['mode'] not in ('review','remediate')):
                             routes[a]='prepare_wait'
+                        if a=='return_to_teaching' and e.get('assessment_id') and routes[a]!='prepare_wait':
+                            raise ConflictError('Quiz navigation cannot regenerate a lesson')
                     if prior:
                         if prior[0]!=fingerprint(e): raise ConflictError('Learning request changed')
                         return {'next_step':routes[a]}

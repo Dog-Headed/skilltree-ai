@@ -78,8 +78,7 @@ const fs=require('node:fs/promises'), assert=require('node:assert/strict');
        }
        const aids=loc('.lesson-body .lesson-aid'), pick=(n,i)=>aids.nth(n).locator('.aid-choice').nth(i);
        let n=writes.length;
-       await pick(0,0).click();assert.equal(writes.length,n);
-       await run('single',btn('确认并发送'),ready);
+       await run('single',pick(0,0),ready);
        await pick(1,0).click();assert.equal(writes.length,n+1);
        await run('multi',pick(1,1),ready);
        await run('fill',pick(2,2),'.composer');

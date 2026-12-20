@@ -36,10 +36,10 @@ function Practice({ props, kind }) {
   const locked = React.useRef(Boolean(prior.length));
   const [submitted, setSubmitted] = useState(locked.current);
   const multiple = kind === "multiple", single = kind === "practice";
-  const answer = multiple ? correct : [correct];
+  const answer = multiple ? (correct || []) : [correct];
   const right = choice.length === answer.length && choice.every(i => answer.includes(i));
   function send(next) {
-    if (locked.current || next.length !== answer.length) return;
+    if (locked.current || next.length !== (multiple ? 2 : 1)) return;
     locked.current = true;
     if (bridge?.submit?.(kind, props, next) === false) {
       locked.current = false;
@@ -51,19 +51,20 @@ function Practice({ props, kind }) {
     if (locked.current) return;
     const next = !multiple ? [i] : choice.includes(i) ? choice.filter(v => v !== i) : [...choice, i];
     setChoice(next);
-    if (!single) send(next);
+    send(next);
   }
   return <Card category="随堂练习 · 不计分" title={title}>
     <p>{question}</p>
-    <small>{single ? "单选，确认后发给导师" : multiple ? "选两项，选满自动发送" : "选一项填空，选好自动发送"}</small>
+    <small>{single ? "单选，选好自动发给导师" : multiple ? "选两项，选满自动发送" : "选一项填空，选好自动发送"}</small>
     <div className="aid-options practice" role="group" aria-label="选择练习答案">
       {options.map((option, i) => <button key={i} type="button" className="aid-choice"
         aria-pressed={choice.includes(i)} disabled={submitted || bridge?.readOnly}
         onClick={() => pick(i)}>{option}</button>)}
     </div>
-    {single && !submitted && <button className="btn subtle" type="button" disabled={!choice.length || bridge?.readOnly}
-      onClick={() => send(choice)}>{bridge ? "确认并发送" : "查看练习反馈"}</button>}
-    {submitted && <p className="aid-explanation" role="status"><strong>{right ? "选对了。" : "这次没选对。"}</strong> {explanation}</p>}
+    {submitted && <p className="aid-explanation" role="status">
+      {explanation ? <><strong>{right ? "选对了。" : "这次没选对。"}</strong> {explanation}</>
+        : prior.length ? "已发给导师" : "正在请导师反馈…"}
+    </p>}
   </Card>;
 }
 
@@ -151,8 +152,10 @@ function valid(spec) {
   if (!validateSpec(spec, {checkOrphans: true}).valid) return false;
   for (const key of expected) {
     const e = spec.elements[key];
-    if (!validKeys(e, ["type", "props", "children"]) || !Object.hasOwn(fields, e.type)
-        || !validKeys(e.props, fields[e.type])) return false;
+    if (!validKeys(e, ["type", "props", "children"]) || !Object.hasOwn(fields, e.type)) return false;
+    const hiddenAnswer = ["LessonPractice", "LessonMultiple", "LessonFill"].includes(e.type)
+      && validKeys(e.props, ["title", "question", "options"]);
+    if (!hiddenAnswer && !validKeys(e.props, fields[e.type])) return false;
     if (key === "lesson") continue;
     if (e.type === "LessonAids" || !Array.isArray(e.children) || e.children.length || !text(e.props.title, 112)) return false;
     if (["LessonSteps", "LessonCompare"].includes(e.type)) {
@@ -160,14 +163,16 @@ function valid(spec) {
           || e.props.items.length > (e.type === "LessonSteps" ? 4 : 3)
           || !e.props.items.every(item => validKeys(item, ["title", "body"]) && text(item.title, 112) && text(item.body, 520))) return false;
     } else if (["LessonPractice", "LessonMultiple", "LessonFill"].includes(e.type)) {
-      const indices = e.type === "LessonMultiple" ? e.props.correct : [e.props.correct];
       if (e.type === "LessonFill" && e.props.question?.split?.("___").length !== 2) return false;
-      if (!Array.isArray(indices) || indices.length !== (e.type === "LessonMultiple" ? 2 : 1)
-          || new Set(indices).size !== indices.length) return false;
-      if (!text(e.props.question, 520) || !text(e.props.explanation, 520) || !Array.isArray(e.props.options)
+      if (!text(e.props.question, 520) || !Array.isArray(e.props.options)
           || e.props.options.length !== 3 || new Set(e.props.options).size !== 3
-          || !e.props.options.every(option => text(option, 192))
-          || !indices.every(i => [0, 1, 2].includes(i))) return false;
+          || !e.props.options.every(option => text(option, 192))) return false;
+      if (!hiddenAnswer) {
+        const indices = e.type === "LessonMultiple" ? e.props.correct : [e.props.correct];
+        if (!text(e.props.explanation, 520) || !Array.isArray(indices)
+            || indices.length !== (e.type === "LessonMultiple" ? 2 : 1)
+            || new Set(indices).size !== indices.length || !indices.every(i => [0, 1, 2].includes(i))) return false;
+      }
     } else if (!text(e.props.instruction, 520)) return false;
   }
   return true;

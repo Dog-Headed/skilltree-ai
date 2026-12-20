@@ -8,9 +8,10 @@ from hashlib import sha256
 from math import fsum
 from typing import Literal
 
-from pydantic import Field, create_model, field_validator, model_validator
+from pydantic import Field, StrictBool, create_model, field_validator, model_validator
 
 from .config import SERVER_LIMITS
+from .choice_integrity import validate_choice_task
 from .contracts import ContractModel, Text, NumericRules, AssessmentQuiz, SourceCitation
 from .evaluators import UNIT_RULES, data
 
@@ -103,6 +104,16 @@ class QuizContentContract:
                'prompt':item.prompt,'evaluator_id':evaluator,'evaluator_version':versions[evaluator],
                'source_citations':[slot.citations[int(ref[1:])-1].model_dump() for ref in item.source_refs]}
             if slot.question_type in {'single_choice','multiple_choice'}:
+                if self.selection:
+                    multi = slot.question_type == 'multiple_choice'
+                    indices = item.correct_options if multi else [item.correct_option]
+                    verdicts = {i for i, matches in enumerate(item.option_matches, 1) if matches}
+                    if len(item.option_matches) != len(item.options) or verdicts != set(indices):
+                        raise ValueError(f'{slot.key}.option_matches 须逐项判断，数量须与选项一致，满足题干的全部位置必须与答案完全一致')
+                    try:
+                        validate_choice_task(item.prompt, item.options, indices, multiple=multi)
+                    except ValueError as exc:
+                        raise ValueError(f'{slot.key}.prompt {exc}') from exc
                 q['options']=[{'option_id':'option_'+str(i),'text':text} for i,text in enumerate(item.options,1)]
                 q['answer_key']='option_'+str(item.correct_option) if slot.question_type=='single_choice' else [
                     'option_'+str(i) for i in item.correct_options]
@@ -184,6 +195,8 @@ def build_content_contract(node, policy, bound, *, selection=False):
                   'numeric_scalar':NumericContent,'text':QuestionContent}[kind]
             extra={'source_refs':(list[Literal[refs]],Field(min_length=1,max_length=20))}
             if selection:
+                if kind in ('single_choice', 'multiple_choice'):
+                    extra['option_matches']=(list[StrictBool],Field(min_length=2,max_length=6))
                 extra['options']=(list[str],Field(min_length=3 if kind=='multiple_choice' else 2,max_length=6))
             if kind=='text':
                 size=len(criteria)

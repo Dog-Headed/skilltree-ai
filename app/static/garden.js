@@ -10,7 +10,7 @@ window.SkillTreeGarden = function (ctx) {
   let routing = false;
   let lessonRenderer, lessonAsset;
   const paints = new WeakMap();
-  function paintAids(host, payload, turn) {
+  function paintAids(host, payload, turn, rescue) {
     const spec=payload?.version==='lesson-ui-1' ? payload.spec : null;
     const key=JSON.stringify(spec || null);
     if (paints.get(host)===key) return;
@@ -18,9 +18,16 @@ window.SkillTreeGarden = function (ctx) {
     if (!spec) { lessonRenderer?.unmount(host); host.hidden=true; return; }
     queueMicrotask(async () => {
       if (!host.isConnected) return;
+      function failed(reason) {
+        if (!host.isConnected || paints.get(host)!==key) return;
+        host.dataset.cardStatus=reason;
+        const fallback=rescue?.();
+        if (fallback) { host.replaceChildren(fallback); host.hidden=false; }
+      }
       try {
         lessonRenderer=await (lessonAsset ||= import('/assets/lesson-widgets.js'));
-        if (host.isConnected && paints.get(host)===key) host.hidden=!lessonRenderer.mount(host,spec,{
+        if (!host.isConnected || paints.get(host)!==key) return;
+        const mounted=lessonRenderer.mount(host,spec,{
           readOnly:!turn?.turn_id||!allowed('ask')||Boolean(state.liveLesson),
           previous:kind=>turn?.practice_answers?.[kind],
           submit:(kind,props,picks)=>{
@@ -32,16 +39,96 @@ window.SkillTreeGarden = function (ctx) {
             return true;
           }
         });
+        if(!mounted){failed('invalid-spec');return;}
+        host.hidden=false;
+        host.dataset.cardStatus='mounted';
+        if (rescue) setTimeout(()=>{
+          if(host.isConnected && paints.get(host)===key && !host.querySelector('.lesson-aid')){
+            lessonRenderer.unmount(host);
+            failed('empty-render');
+          }
+        },500);
       } catch {
+        failed('asset-error');
         // The original lesson and citations are always present. Asset failures are non-fatal.
         lessonAsset=null;
       }
     });
   }
-  function teachingAids(payload,turn) {
+  // The server recognizes only explicit, terminal exercises in the saved turn.
+  // A text check has no trusted key. Send the choice to Tutor, never grade it here.
+  function checkCard(turn, check, kind='check') {
+    const prior=turn.practice_answers?.[kind];
+    const card=el('section',{class:'lesson-aid', 'data-check':kind},
+      el('div',{class:'lesson-aid-kicker',text:'随堂练习 · 不计分'}),
+      el('h3',{text:check.title}),el('p',{text:check.question}));
+    const group=el('div',{class:'aid-options practice',role:'group','aria-label':'选择练习答案'});
+    let locked=Boolean(prior);
+    const receipt=el('p',{role:'status',class:'aid-explanation',text:prior?'已发给导师':'单选，选好自动发给导师'});
+    const choices=check.options.map((text,i)=>el('button',{type:'button',class:'aid-choice',text,
+      'aria-pressed':String(i===prior?.[0]),disabled:locked || !allowed('ask') || !!state.liveLesson,
+      onclick:()=>{
+        if (locked || state.busy || !allowed('ask') || !card.isConnected) return;
+        locked=true;
+        choices.forEach((n,j)=>{ n.setAttribute('aria-pressed',String(j===i)); n.disabled=true; });
+        receipt.textContent='正在请导师反馈…';
+        const labels=check.options.map((v,j)=>String.fromCharCode(65+j)+'．'+v);
+        const question='【随堂作答 · '+check.title+'】'+check.question+'\n'+labels.join(' / ')+
+          '\n我的选择：'+labels[i]+'\n请结合本节材料反馈；依据不足请明说。';
+        command('ask',{question,practice_answer:{turn_id:turn.turn_id,kind,picks:[i]}});
+      }}));
+    group.append(...choices);
+    card.append(group,receipt);
+    return el('div',{class:'lesson-aids'},card);
+  }
+  function recallCard(node) {
+    const goal=list(node?.objectives).find(o=>o.required!==false) || node?.objectives?.[0];
+    const outcome=goal?.observable_outcome || node?.description;
+    if (!outcome || !node?.title) return null;
+    const card=el('section',{class:'lesson-aid','data-recall':'true'},
+      el('div',{class:'lesson-aid-kicker',text:'回想一下 · 不计分'}),
+      el('h3',{text:node.title}),el('p',{text:'先不看讲解，试着用自己的话说一遍，再对照本节目标。'}));
+    const group=el('div',{class:'aid-options',role:'group','aria-label':'回顾本节'});
+    const panel=el('p',{class:'aid-explanation','aria-live':'polite',hidden:true});
+    const parts=[['对照目标',outcome]];
+    if (node.description && node.description!==outcome) parts.push(['查看要点',node.description]);
+    const choices=parts.map(([label,content],i)=>el('button',{type:'button',class:'aid-choice',text:label,
+      'aria-pressed':'false',onclick:()=>{
+        const reveal=choices[i].getAttribute('aria-pressed')!=='true';
+        choices.forEach((n,j)=>n.setAttribute('aria-pressed',String(j===i && reveal)));
+        panel.hidden=!reveal;
+        panel.textContent=reveal?content:'';
+      }}));
+    group.append(...choices);
+    card.append(group,panel);
+    return el('div',{class:'lesson-aids'},card);
+  }
+  function turnBody(turn,node) {
+    const check=turn.lesson_check;
+    const ui=turn.teaching_ui;
+    const fragment=document.createDocumentFragment();
+    const body=check?check.body:turn.text;
+    if(body) fragment.append(markdown(body));
+    if(check && !check.structured) fragment.append(checkCard(turn,check));
+    const rescue=()=>{
+      if(check?.structured){
+        const practice=Object.values(ui?.spec?.elements||{}).find(e=>e.type==='LessonPractice');
+        if(practice)return checkCard(turn,practice.props,'practice');
+        return markdown(turn.text.slice(check.body.length));
+      }
+      return (turn.recall_available || (ui && !turn.question))?recallCard(node):null;
+    };
+    if(ui?.spec) fragment.append(teachingAids(ui,turn,rescue));
+    else if(!check && turn.recall_available){
+      const recall=recallCard(node);
+      if(recall)fragment.append(recall);
+    }
+    return fragment;
+  }
+  function teachingAids(payload,turn,rescue) {
     if (payload?.version!=='lesson-ui-1' || !payload.spec) return null;
     const host=el('div',{class:'tutor-aids-host',hidden:true});
-    paintAids(host,payload,turn);
+    paintAids(host,payload,turn,rescue);
     return host;
   }
   function clearTeachingAids() { lessonRenderer?.unmountAll(); }
@@ -366,7 +453,7 @@ window.SkillTreeGarden = function (ctx) {
     // Planting comes first; the example presets sit right under the goal box.
     const create=ctx.createCard();create.classList.add('garden-hero');
     const presets=ctx.presetRow();
-    const root=el('div',{class:'garden-home'},heading,create,presets?[el('p',{class:'preset-caption',text:'不知道从哪开始？试试一个示例：'}),presets]:null);
+    const root=el('div',{class:'garden-home'},heading,create,presets);
     if (!state.projects.length) return root;
     const last=storage.read('selection')?.id;
     const featured=state.projects.find(p=>p.project_id===last&&p.page_state!=='completed')||state.projects.find(p=>p.page_state!=='completed'&&nodesFor(p).length);
@@ -387,10 +474,16 @@ window.SkillTreeGarden = function (ctx) {
     if(['running','error','paused','budget_exhausted','assessment_review','completed'].includes(stage)) main.append(recoveryCard(view));
     if(stage==='completed') main.append(graph(view,{interactive:false}),summary(view));
     if(stage==='quiz') {
+      if(allowed('return_to_teaching')) {
+        const title=head.querySelector('h1');
+        const row=el('div',{class:'quiz-title'});
+        head.append(row);
+        row.append(title,button('回看讲解',()=>command('return_to_teaching'),'subtle','return_to_teaching'));
+      }
       const quiz=quizCard(view); quiz.classList.add('quiz-sheet');
       const progress=el('nav',{class:'quiz-progress','aria-label':'作答进度'});
       quiz.querySelectorAll('fieldset').forEach((q,i)=>{
-        const mark=el('button',{type:'button',text:String(i+1).padStart(2,'0'),'aria-label':`转到第 ${i+1} 题`,onclick:()=>q.scrollIntoView({block:'center'})});
+        const mark=el('button',{type:'button',text:String(i+1).padStart(2,'0'),'aria-label':`转到第 ${i+1} 题`,onclick:()=>q.scrollIntoView({block:'start',behavior:'instant'})});
         const update=()=>{const done=[...q.querySelectorAll('input,textarea')].some(n=>n.type==='checkbox'||n.type==='radio'?n.checked:!!n.value.trim());mark.classList.toggle('answered',done);mark.setAttribute('aria-label',`第 ${i+1} 题，${done?'已作答':'待作答'}`);};
         q.addEventListener('input',update);update();progress.append(mark);
       });
@@ -429,12 +522,12 @@ window.SkillTreeGarden = function (ctx) {
     }
     if(pending?.kind==='opening')card.append(pendingReply('opening'));
     else if(lessonText)card.append(el('div',{class:'lesson-body'},
-      markdown(lessonText),teachingAids(opening?opening.teaching_ui:view.tutor?.teaching_ui,opening),
+      opening?turnBody(opening,node):[markdown(lessonText),teachingAids(view.tutor?.teaching_ui)],
       citationButtons(opening?opening.citations:view.tutor?.citations,view)));
     else if(!asked.length)card.append(el('p',{class:'muted',text:'讲解还没有准备好，可以点“刷新状态”看看。'}));
     if(pending?.kind!=='opening' && (asked.length || pending?.kind==='ask')){
       const thread=el('section',{class:'dialogue','aria-label':'追问记录'},el('h3',{text:'你的追问'}));
-      for(const t of asked)thread.append(el('div',{class:'bubble me'},el('span',{class:'who',text:'我'}),el('p',{text:t.question})),el('div',{class:'bubble tutor'},el('span',{class:'who',text:'讲解'}),markdown(t.text),teachingAids(t.teaching_ui,t),citationButtons(t.citations,view)));
+      for(const t of asked)thread.append(el('div',{class:'bubble me'},el('span',{class:'who',text:'我'}),el('p',{text:t.question})),el('div',{class:'bubble tutor'},el('span',{class:'who',text:'讲解'}),turnBody(t,node),citationButtons(t.citations,view)));
       if(pending?.kind==='ask')thread.append(el('div',{class:'bubble me'},el('span',{class:'who',text:'我'}),el('p',{text:pending.question})),pendingReply('ask'));
       card.append(thread);
     }

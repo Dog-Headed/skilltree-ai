@@ -27,7 +27,9 @@ class LiveProgress:
             # valid learning operation. The canonical job remains authoritative.
             try:
                 frame={'stage':self.stage,'text':self.text,'generation':self.generation}
-                if self.ui is not None:frame['teaching_ui']=self.ui
+                if self.ui is not None:
+                    from app.v3.teaching_ui import learner_cards
+                    frame['teaching_ui']=learner_cards(self.ui)
                 if self.assembling:frame['assembling_cards']=True
                 self.publish(frame)
             except Exception:

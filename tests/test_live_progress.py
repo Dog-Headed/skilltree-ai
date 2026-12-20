@@ -131,6 +131,7 @@ def test_cards_preview_independently_and_retry_clears_them():
         assert frames[-1]['teaching_ui']['spec']['elements']['lesson']['children']==['aid-1']
         send(json.dumps(practice,ensure_ascii=False)+']}')
         assert frames[-1]['teaching_ui']['spec']['elements']['lesson']['children']==['aid-1','aid-2']
+        assert set(frames[-1]['teaching_ui']['spec']['elements']['aid-2']['props'])=={'title','question','options'}
         assert 'assembling_cards' not in frames[-1]
         discard_preview()
         assert frames[-1]['stage']=='checking' and 'teaching_ui' not in frames[-1]

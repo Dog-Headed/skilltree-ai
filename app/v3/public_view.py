@@ -5,7 +5,8 @@ import json
 from .contracts import PublicSource, SourceDocument
 from .project_management import metadata, require_visible
 from .tutor_feedback import PrivateFeedbackFilter
-from .teaching_ui import VERSION as LESSON_UI_VERSION, enabled as interactive_enabled
+from .lesson_check import public_check
+from .teaching_ui import VERSION as LESSON_UI_VERSION, enabled as interactive_enabled, learner_cards
 
 
 def source_documents(repo,pid):
@@ -69,9 +70,9 @@ def project_view(repo,base):
     # graph. Opening or refreshing it does not run Tutor.
     if not view.get('learning_runtime_ready') and p['lifecycle'] in ('learning','exploring') and not view.get('recovery_required'):
         view['allowed_actions']=['begin']
-    def public_tutor_ui(reply):
+    def public_tutor_ui(reply, answered=None):
         value=reply.get('teaching_ui')
-        return ({'teaching_ui': value} if interactive_enabled() and isinstance(value,dict)
+        return ({'teaching_ui': learner_cards(value, answered)} if interactive_enabled() and isinstance(value,dict)
                 and value.get('version')==LESSON_UI_VERSION else {})
     tutor=view.get('tutor')
     if isinstance(tutor,dict):
@@ -123,6 +124,13 @@ def project_view(repo,base):
         receipts=repo.practice_answers(pid,node_id)
         for row in repo.tutor_turns(pid,node_id):
             reply=json.loads(row['reply_json'])
-            view['conversation'].append({'turn_id':row['request_id'],'practice_answers':receipts.get(row['request_id'],{}),'question':row['question'],'text':reply['text'],'citations':citations(reply.get('citations',[])),**public_tutor_ui(reply)})
+            view['conversation'].append({'turn_id':row['request_id'],'practice_answers':receipts.get(row['request_id'],{}),'question':row['question'],'text':reply['text'],'citations':citations(reply.get('citations',[])),**public_tutor_ui(reply, receipts.get(row['request_id']))})
+            if interactive_enabled() and p['profile']['learning_mode']=='formal' and view.get('mode') in ('normal','qa'):
+                turn=view['conversation'][-1]
+                check=public_check(turn)
+                if check:
+                    turn['lesson_check']=check
+                elif not row['question'] and 'teaching_ui' not in turn:
+                    turn['recall_available']=True
         view['conversation']=view['conversation'][-12:]
     return view

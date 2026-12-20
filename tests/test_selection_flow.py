@@ -38,6 +38,7 @@ class ChoiceFixture(GuidedFake):
                 out[k] = dict(prompt=('复习后，请换个角度判断' if data['previous_question_prompts'] else '请根据讲义找出')
                               + k + ('对应的内容是 ___ 。' if k=='q3' else '的条件。'),
                               options=['甲','乙','丙'], source_refs=['b1'], max_score=10.0)
+                out[k]['option_matches'] = [True, slot['question_type']=='multiple_choice', False]
                 out[k].update({'correct_options':[1,2]} if slot['question_type']=='multiple_choice'
                               else {'correct_option':1})
             return out
@@ -100,6 +101,9 @@ def test_practice_never_sends_half_or_duplicate(tmp_path):
     fresh, model, url, p = setup_flow(tmp_path)
     client = fresh()
     turn = p['conversation'][0]['turn_id']
+    for entry in (p['tutor'], p['conversation'][0]):
+        for el in entry['teaching_ui']['spec']['elements'].values():
+            assert not {'correct','explanation'}.intersection(el['props'])
     def send(p, request_id, picks):
         return client.post(url+'/resume',json={'request_id':request_id,'draft_revision':p['draft_revision'],
             'pending_input_id':p['pending_input_id'],'action':'ask','question':'我的选择：甲、乙',
@@ -111,6 +115,8 @@ def test_practice_never_sends_half_or_duplicate(tmp_path):
     assert send(p,key,[0,1]).json()==first.json()
     after=fresh().get(url).json()
     assert after['conversation'][0]['practice_answers']=={'multiple':[0,1]}
+    for el in after['conversation'][0]['teaching_ui']['spec']['elements'].values():
+        assert ('correct' in el['props']) == ('explanation' in el['props']) == (el['type']=='LessonMultiple')
     assert send(after,str(uuid4()),[1,0]).status_code==409
     assert model.call_counts['TutorReply']==2
 

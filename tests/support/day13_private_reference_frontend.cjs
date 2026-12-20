@@ -41,7 +41,8 @@ const path = require('node:path');
     await page.goto('/'); await page.locator('.preset-button').first().waitFor();
     const pack = (await api('/material-packs')).find(p => p.subject === 'mathematics');
     const details = await api('/material-packs/mathematics');
-    await page.locator('.preset-button').filter({ hasText: pack.title }).click();
+    // Legacy packs are still imported explicitly, independent of home inspiration.
+    await page.locator('#create-form textarea[name=goal]').fill(details.profile.goal);
     await page.waitForFunction(topic => document.querySelector('#create-form textarea[name=goal]').value === topic, details.profile.goal);
     await writeClick('种下这棵树');
     pid = requests.find(r => r.method === 'POST' && r.path === '/projects').body.request_id.replaceAll('-', ''); pid = 'v3_' + pid;

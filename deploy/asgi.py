@@ -176,8 +176,12 @@ class EvaluationGateway:
             if not isinstance(payload, dict):
                 raise ValueError()
             path, method = scope['path'], scope['method']
+            # A quiz-bound return is strictly cache-only at the learning boundary.
+            # Keep ownership/rate/quota/project admission, skip the generation queue.
+            cached_return = (payload.get('action')=='return_to_teaching'
+                             and isinstance(payload.get('assessment_id'),str) and payload['assessment_id'])
             slow = method == 'POST' and project and (path.endswith(('/begin', '/retry')) or
-                   (path.endswith('/resume') and payload.get('action') not in {'rest', 'update_profile', 'adjust_scope', 'confirm_plan', 'choose_exploration'}))
+                   (path.endswith('/resume') and not cached_return and payload.get('action') not in {'rest', 'update_profile', 'adjust_scope', 'confirm_plan', 'choose_exploration'}))
             if self.runner.stopping:
                 raise AdmissionError('restarting', '服务正在更新，请稍后重试；本次未扣额度。', 503)
             if slow:

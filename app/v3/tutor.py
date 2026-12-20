@@ -583,6 +583,7 @@ def generate_tutor_reply(*, profile, node, mode: TutorMode, contexts: list, hist
         if (mode=='remediate' and feedback.node_id!=node.node_id) or (mode=='review' and feedback.review_node_id!=node.node_id):
             raise ValueError('反馈不属于当前补弱或先修回顾节点')
     interactive = interactive and not exploration and mode in {"normal", "qa"} and validate_public_reply is None
+    ui_requested = interactive
     allow_ess = interactive and can_use_ess(node)
     reply_doc = TutorReply.model_json_schema()
     for field in ("teaching_aids", "teaching_ui"):
@@ -657,6 +658,12 @@ def generate_tutor_reply(*, profile, node, mode: TutorMode, contexts: list, hist
             if validate_public_reply is not None:validate_public_reply(reply)
             # Rebuild any public spec on the server; discard any model-supplied spec.
             ui = card_spec(reply.teaching_aids) if interactive else None
+            if ui_requested:
+                from .lesson_check import extract_check
+                outcome=('budget_omitted' if not interactive else 'compiled' if ui else
+                         'omitted' if reply.teaching_aids is None or reply.teaching_aids==[] else 'rejected')
+                log_event('tutor_card',operation='opening' if not question else 'followup',
+                          outcome=outcome,validation_stage='text_check' if extract_check(reply.text) else 'lesson')
             reply = TutorReply(text=reply.text, citations=reply.citations, exploration=reply.exploration, teaching_ui=ui)
             if exploration:
                 prefix = "【探索学习】以下是模型辅助讲解，可能存在不确定性；"

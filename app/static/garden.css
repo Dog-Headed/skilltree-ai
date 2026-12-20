@@ -109,3 +109,42 @@ body #busy-notice:not([hidden]){position:fixed;inset:auto 50% max(18px,env(safe-
 }
 @media(prefers-reduced-motion:no-preference){.lesson-body,.result-view .result-layout,.question:first-child{animation:reveal-content .15s ease-out}@keyframes reveal-content{from{opacity:.86;transform:translateY(3px)}to{opacity:1;transform:none}}}
 @media(prefers-reduced-motion:reduce){.result-view *, .study-desk *, .garden-home *{animation:none!important;transition:none!important}}
+
+/* Keep the learner's place between a quiz and its lesson. */
+.quiz-title{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.quiz-title h1{min-width:0;overflow-wrap:anywhere}
+.quiz-title .btn{flex:none;min-height:42px}
+.picked-count{margin-inline-start:.65em;color:var(--leaf-deep);font-variant-numeric:tabular-nums}
+#quiz-form .question{scroll-margin-top:142px}
+.preset-status{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+/* The goal stays a real, empty field. The example takes no space or input. */
+.garden-hero .goal-hint{position:absolute;inset:1px;pointer-events:none;user-select:none;overflow:hidden;
+  padding:9px 16px 9px 56px;font:500 19px/34px var(--font-display);letter-spacing:.01em;color:var(--faint);white-space:pre-wrap}
+.garden-hero textarea:is(:focus,:not(:placeholder-shown))+.goal-hint{display:none}
+.goal-hint[data-phase=waiting]::before{content:"";display:inline-block;width:.43em;height:.43em;border-radius:50%;background:currentColor;vertical-align:middle}
+.garden-home .preset-caption{display:flex;align-items:center;justify-content:space-between;margin:0;min-height:calc(1.75em + 12px)}
+.garden-home .swap-ideas.btn.subtle{flex:none;min-height:36px;margin:-2px 0;font-size:13px;line-height:1.5}
+.garden-home .swap-ideas::after{content:"";position:absolute;inset:-3px 0}
+.garden-home .preset-button span{display:block;word-break:keep-all;overflow-wrap:anywhere}
+@media(max-width:780px){.garden-hero .goal-hint{font-size:16px}}
+@media(max-width:540px){.garden-home .preset-button span{min-height:3em}}
+@media(max-width:480px){.garden-hero .goal-hint{line-height:30px;padding-left:44px}}
+@media(max-width:780px){
+  .garden-home #create-card{scroll-margin-top:88px}
+  .garden-home #create-form textarea{font-size:16px}
+  .garden-home #create-form .field small,.garden-home .preset-caption,.quiz-sheet .muted-line,.quiz-sheet .question-type{font-size:13px;color:var(--muted)}
+  .garden-home .preset-button{font-size:13px;line-height:1.5}
+  .garden-home .preset-button small{font-size:12px}
+  .quiz-progress{gap:6px;padding:4px 0 8px}
+  .quiz-progress button{min-width:42px;min-height:42px}
+  #quiz-form .question{scroll-margin-top:180px}
+  .quiz-sheet .question-type{gap:6px;flex-wrap:wrap}
+  .quiz-sheet .answer-choice:active,.garden-home .preset-button:active{background:var(--leaf-soft);border-color:var(--leaf);transition-duration:0s}
+}
+/* Restored lessons manage their own scroll position. A lazy widget mount
+   must not make the browser anchor the page to content below that widget. */
+html:has(.lesson-sheet[data-restored]){overflow-anchor:none}
+/* Reading a saved lesson does not move the page while its position syncs. */
+body #return-sync{position:fixed;right:14px;bottom:max(16px,env(safe-area-inset-bottom));z-index:38;max-width:calc(100vw - 28px);margin:0;padding:7px 12px;border:1px solid var(--line);border-radius:10px;background:var(--sheet);color:var(--muted)}
+#return-sync:not(.unsynced){pointer-events:none}
+@media(prefers-reduced-motion:no-preference){body #return-sync:not(.unsynced){animation:reveal-content .15s .25s backwards}}

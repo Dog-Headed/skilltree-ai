@@ -80,8 +80,17 @@ class LearningRepository(V3Repository):
         if not row:
             raise ConflictError('This exercise belongs to another lesson')
         elements=((json.loads(row[0]).get('teaching_ui') or {}).get('spec') or {}).get('elements',{})
-        component={'practice':'LessonPractice','multiple':'LessonMultiple','fill':'LessonFill'}[kind]
-        card=next((e['props'] for e in elements.values() if e['type']==component),None)
+        if kind=='check':
+            from .lesson_check import public_check
+            from .teaching_ui import enabled
+            session=self.session(project_id)
+            card=public_check(json.loads(row[0])) if (enabled() and session['mode'] in ('normal','qa')
+                and self.get_project(project_id)['profile']['learning_mode']=='formal') else None
+            if card and card.get('structured'):
+                card=None
+        else:
+            component={'practice':'LessonPractice','multiple':'LessonMultiple','fill':'LessonFill'}[kind]
+            card=next((e['props'] for e in elements.values() if e['type']==component),None)
         if (not card or len(set(picks))!=len(picks) or len(picks)!=(2 if kind=='multiple' else 1)
                 or any(i<0 or i>=len(card['options']) for i in picks)):
             raise ValueError('Incomplete practice answer')

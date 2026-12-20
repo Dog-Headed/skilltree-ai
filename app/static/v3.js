@@ -7,7 +7,7 @@
   window.addEventListener('pageshow', event => { if (event.persisted) location.reload(); });
   const $ = (id) => document.getElementById(id);
   const state = { projects: [], legacyProjects: [], tab: 'current', id: null, view: null,
-    busy: false, loading: false, capabilities: [], packs: [], selectedPack: null, menu: null,
+    busy: false, loading: false, capabilities: [], packs: [], menu: null,
     loadSequence: 0, pendingWrite: null, liveLesson: null };
   let garden;
   let accountStoragePrefix = '';
@@ -33,7 +33,9 @@
     continue_with_new_budget: '追加一次额度，继续', retry: '重试这次操作', return_to_teaching: '返回教学' };
   const capabilityNames = { choice_exact: '选择题', numeric_scalar: '数值与单位', text_rubric: '文字与步骤', text_explanation: '文字讲解', text_question_answer: '文字问答' };
   const list = (value) => Array.isArray(value) ? value : [];
-  const actions = () => list(state.view?.allowed_actions);
+  // Only the current public quiz DTO may lend its own lesson for read-only display.
+  const reading = () => Boolean(state.reading && state.reading === state.view);
+  const actions = () => reading() ? [] : list(state.view?.allowed_actions);
   const allowed = (action) => actions().includes(action);
   const isLegacy = () => false;
   const currentName = (p) => p?.display_name || p?.profile?.topic || p?.topic || p?.goal || '未命名学习';
@@ -62,7 +64,7 @@
     if (value && !state.busy) { const started = Date.now(); $('busy-elapsed').textContent = ''; clearInterval(busyTimer); busyTimer = setInterval(() => { const s = Math.round((Date.now() - started) / 1000); const elapsed = s >= 3 ? `已等待 ${s} 秒` : ''; $('busy-elapsed').textContent = elapsed;
       if ($('live-generation-elapsed')) $('live-generation-elapsed').textContent = elapsed; }, 1000); }
     if (!value) { clearInterval(busyTimer); busyTimer = null; $('busy-elapsed').textContent = ''; state.grading = false; window.SkillTreeLive?.clear(); }
-    state.busy = value; $('busy-notice').hidden = !value || Boolean(state.liveLesson);
+    state.busy = value; $('busy-notice').hidden = !value || Boolean(state.liveLesson) || reading();
     if (text) $('busy-text').textContent = text;
     // Only a submitted quiz shows the full grading screen; write() sets the flag for it.
     const grading = value && state.grading;
@@ -246,16 +248,98 @@
     }
     return root;
   }
-  function profileForm(profile = {}, { editing = false, action = 'update_profile', pack = null, guided = false } = {}) {
+  // A goal is plain editable text, never a material-pack id or a hidden profile.
+  // Optional line breaks keep short phrases together on a narrow seed packet.
+  const ideas = [
+    ['travel-ja', '日语点餐|礼貌用语', '我想学用日语礼貌地点餐。'],
+    ['bias', '辨认|认知偏差', '我想分清确认偏差和锚定效应。'],
+    ['cash', '利润和|现金流', '公司有利润，为什么现金反而少了？'],
+    ['budget', '预算表|里的公式', '我想用 Excel 公式算预算结余。'],
+    ['llm', '大模型|的幻觉', '大模型为什么会编造看似可信的答案？'],
+    ['sql', 'SQL |筛选与分组', 'SQL 分组前后，筛选条件分别写在哪？'],
+    ['probability', '质检中|的概率', '我想算出质检报警后商品有缺陷的概率。'],
+    ['logic', '新闻标题|找漏洞', '我想辨认新闻标题里把相关当因果的说法。'],
+    ['inflation', '通胀与|购买力', '我想算算物价上涨后同样的钱还能买多少。'],
+    ['python-ledger', 'Python |记账逻辑', '我想用 Python 的条件和循环统计收支。'],
+    ['poetry', '古诗如何|借景抒情', '我想读懂古诗是怎样借景抒情的。'],
+    ['email-tone', '英语邮件|的语气', '我想学用英语礼貌地催一封回信。'],
+  ].map(([id, title, goal]) => ({ id, parts: title.split('|'), goal }));
+  function shuffled(items) {
+    const copy = [...items];
+    for (let i = copy.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [copy[i], copy[j]] = [copy[j], copy[i]];
+    }
+    return copy;
+  }
+  let hintBag = [], lastHint;
+  function nextHint() {
+    if (!hintBag.length) {
+      hintBag = shuffled(ideas);
+      if (hintBag[0] === lastHint) hintBag.push(hintBag.shift());
+    }
+    lastHint = hintBag.shift();
+    return lastHint.goal;
+  }
+  let disposeHint;
+  function showGoalHint() {
+    const goal = document.querySelector('#create-form .seed-wrap textarea[name=goal]');
+    if (!goal || !window.IntersectionObserver) return;
+    const hint = el('span', { class: 'goal-hint', 'aria-hidden': 'true', hidden: true });
+    goal.setAttribute('aria-placeholder', ideas[0].goal);
+    goal.placeholder = ' ';
+    goal.after(hint);
+    const motion = matchMedia('(prefers-reduced-motion: reduce)');
+    const controller = new AbortController();
+    const listen = (target, name, fn) => target.addEventListener(name, fn, {signal: controller.signal});
+    let onScreen = false, composing = false, timer, line = '', count = 0, phase = 'waiting';
+    function draw() {
+      clearTimeout(timer);
+      const editing = composing || goal === document.activeElement || goal.value !== '';
+      hint.hidden = editing || !onScreen || document.hidden;
+      if (editing) { phase = 'waiting'; count = 0; line = ''; }
+      if (hint.hidden) return;
+      if (motion.matches) {
+        hint.dataset.phase = 'still';
+        hint.textContent = ideas[0].goal;
+        return;
+      }
+      hint.dataset.phase = phase;
+      hint.textContent = line.slice(0, count);
+      const delay = {waiting: 700, typing: 108, holding: 2100, erasing: 52}[phase];
+      timer = setTimeout(() => {
+        if (phase === 'waiting') { line = nextHint(); phase = 'typing'; }
+        if (phase === 'typing') {
+          if (++count === line.length) phase = 'holding';
+        } else {
+          phase = --count ? 'erasing' : 'waiting';
+        }
+        draw();
+      }, delay);
+    }
+    const observer = new IntersectionObserver(entries => {
+      onScreen = entries[entries.length - 1].isIntersecting;
+      draw();
+    });
+    observer.observe(goal);
+    for (const event of ['focus', 'blur', 'input']) listen(goal, event, draw);
+    listen(goal, 'compositionstart', () => { composing = true; draw(); });
+    listen(goal, 'compositionend', () => { composing = false; draw(); });
+    listen(document, 'visibilitychange', draw);
+    listen(motion, 'change', draw);
+    disposeHint = () => { clearTimeout(timer); controller.abort(); observer.disconnect(); onScreen = false; };
+    listen(window, 'pagehide', disposeHint);
+  }
+
+  function profileForm(profile = {}, { editing = false, action = 'update_profile', guided = false } = {}) {
     const saved = editing ? null : storage.read('create-draft'); const p = Object.keys(profile).length ? profile : (saved || {});
     const form = el('form', { id: editing ? 'profile-edit-form' : 'create-form' });
-    const goal = textArea('goal', p.goal || '', { required: true, maxlength: 4000, rows: 3, placeholder: '例如：我想从零学习 Python，能自己写一个记账小工具。' });
+    const goal = textArea('goal', p.goal || '', { required: true, maxlength: 4000, rows: 3, placeholder: '例如：我想学用日语礼貌地点餐。' });
     const priorValue = typeof p.prior_knowledge === 'string' ? p.prior_knowledge : list(p.prior_knowledge?.self_reported).join('\n');
-    const prior = textArea('prior', priorValue, { maxlength: 4000, rows: 2, placeholder: '可以写“零基础”“不确定”，或简单说说已经会什么。' });
-    const grid = el('div', { class: 'form-grid' }, field('学习目标', goal, '可以是一个主题，也可以是具体目标。', true), field('已有基础', prior, '可不填。下一步可上传资料，也可以让 AI 整理讲义。', true));
+    const prior = textArea('prior', priorValue, { maxlength: 4000, rows: 2, placeholder: '零基础、不确定，或说说你已经会什么。' });
+    const grid = el('div', { class: 'form-grid' }, field('学习目标', goal, '只写一个主题也可以。', true), field('已有基础', prior, '选填。下一步可上传资料，或让 AI 整理讲义。', true));
     window.SkillTreeControls?.seedMeter(goal);
-    form.append(grid, el('p', { class: 'muted-line', text: '创建后可直接让 AI 准备，也可以先上传讲义或内部学习文件。没有资料时整理通用知识；具体公司制度以实际文件为准。' }));
-    if (pack) form.append(el('p', { class: 'welcome-note', text: '已填入示例目标，可继续编辑。示例资料可在创建后按需导入。' }));
+    form.append(grid);
     form.append(el('div', { class: 'actions' }, el('button', { type: 'submit', class: 'btn primary', text: editing ? '保存学习档案' : '种下这棵树', disabled: state.busy })));
     function collect() {
       return { goal: goal.value.trim(), prior_knowledge: prior.value.trim() };
@@ -281,7 +365,7 @@
         }
         const requestId = previous?.intent === encoded ? previous.request_id : uuid();
         storage.write('creation-request', { request_id: requestId, intent: encoded });
-        state.selectedPack = pack; state.tab = 'current';
+        state.tab = 'current';
         await write('/projects', { request_id: requestId, intent }, { busyText: '正在记下这棵树的目标与起点…', success: '这棵树已种下。可以补充资料，再让 AI 规划生长路线。', after: result => {
           if (result?.project_id) { finishCreation(result.project_id); state.id = result.project_id; state.view = result; storage.remove('create-draft'); }
         } });
@@ -291,14 +375,44 @@
   }
   // Building blocks for the garden home; the garden view decides their order.
   function createCard() { return el('section', { class: 'card card-accent', id: 'create-card' }, el('h2', { text: '种下一棵新的树' }), profileForm()); }
+  const batchKey = 'skilltree.home.lastIdeas';
+  let batch = null;
+  function drawBatch() {
+    let previous = batch?.map(item => item.id);
+    if (!previous) {
+      try { previous = JSON.parse(sessionStorage.getItem(batchKey)); } catch { /* optional */ }
+    }
+    const recent = new Set(Array.isArray(previous) ? previous.slice(0, 3) : []);
+    batch = shuffled(ideas.filter(item => !recent.has(item.id))).slice(0, 3);
+    try { sessionStorage.setItem(batchKey, JSON.stringify(batch.map(item => item.id))); } catch { /* optional */ }
+  }
   function presetRow() {
-    if (!state.packs.length) return null;
-    const presets = el('div', { class: 'preset-row' });
-    for (const pack of state.packs) presets.append(el('button', { class: 'preset-button', type: 'button', 'data-write': 'true', disabled: state.busy, onclick: async () => {
-      try { const data = await get('/material-packs/' + encodeURIComponent(pack.subject)); state.selectedPack = pack.subject; $('create-card').replaceChildren(el('h2', { text: '种下一棵新的树' }), profileForm(data.profile, { pack: pack.subject })); showMessage('已填入示例档案，可继续编辑。资料需创建后另行导入。'); }
-      catch (error) { showMessage(error.message, 'error'); }
-    } }, el('span', { text: pack.title || pack.subject }), el('small', { text: '使用示例档案与资料' })));
-    return presets;
+    if (!batch) drawBatch();
+    const row = el('div', { class: 'preset-row', id: 'goal-ideas' });
+    const status = el('span', { class: 'preset-status', role: 'status' });
+    function pick(item) {
+      const goal = document.querySelector('#create-form textarea[name=goal]');
+      if (!goal || state.busy) return;
+      goal.value = item.goal;
+      goal.dispatchEvent(new Event('input', { bubbles: true }));
+      status.textContent = '已填入学习目标，可继续编辑。';
+      if (goal.getBoundingClientRect().top < 84) $('create-card').scrollIntoView({ block:'start', behavior:'instant' });
+    }
+    function populate() {
+      row.replaceChildren(...batch.map(item => el('button', {
+        class: 'preset-button', type: 'button', 'data-write': 'true', 'data-idea': item.id,
+        disabled: state.busy, onclick: () => pick(item),
+      }, el('span', {}, item.parts[0], el('wbr'), item.parts[1]), el('small', {text: '填入示例'}))));
+    }
+    const swap = button('换一批', () => {
+      if (state.busy) return;
+      drawBatch();
+      populate();
+      status.textContent = '已换为' + batch.map(item => item.parts.join('')).join('、');
+    }, 'subtle swap-ideas');
+    swap.setAttribute('aria-controls', row.id);
+    populate();
+    return [el('div', {class: 'preset-caption'}, el('span', {text: '选个示例，只填入学习目标。'}), swap), row, status];
   }
   function heading(view, eyebrow = null) {
     const profile = view.profile || {};
@@ -615,6 +729,13 @@
         controls.push(answer); fieldset.append(el('label', { class: 'answer-label', for: answer.id = 'answer-' + index, text: type === 'numeric_scalar' ? '你的数值答案' : '你的答案与步骤' }), answer);
         if (type === 'numeric_scalar') window.SkillTreeControls?.numericEcho(answer);
       }
+      if (type === 'multiple_choice') {
+        const hint = el('span', { class:'picked-count', role:'status' });
+        const update = () => { hint.textContent = '已选 ' + controls.filter(c=>c.checked).length + ' 项'; };
+        fieldset.querySelector('.question-type').firstElementChild.append(hint);
+        fieldset.addEventListener('input', update);
+        update();
+      }
       answers[q.question_id] = () => type === 'multiple_choice' ? controls.filter(c => c.checked).map(c => c.value) : ['single_choice','fill_choice'].includes(type) ? controls.find(c => c.checked)?.value || '' : controls[0].value;
       for (const control of controls) control.addEventListener('input', () => storage.write(key, Object.fromEntries(Object.entries(answers).map(([id, read]) => [id, read()]))));
       form.append(fieldset);
@@ -728,6 +849,7 @@
     return root;
   }
   function render() {
+    if (!reading()) state.reading=null;
     renderList(); $('page-title').textContent = state.view ? currentName(state.view) : '我的花园';
     garden.shell();
     $('refresh-project').hidden = !state.id;
@@ -743,9 +865,16 @@
     else if (!state.view.learning_runtime_ready || allowed('begin') || allowed('begin_learning')) {
       content = garden.prepare(state.view);
       if (['error', 'running', 'budget_exhausted'].includes(state.view.page_state)) content.prepend(recoveryCard(state.view));
+    } else if (reading()) {
+      content=garden.lesson({...state.view,page_state:'learning'});
+      content.prepend(el('p',{class:'muted-line',role:'status',id:'return-sync',text:'正在同步学习位置…'}));
     } else content = garden.lesson(state.view);
     garden.clearTeachingAids?.();
+    disposeHint?.();
+    disposeHint = null;
     $('content').replaceChildren(content); busy(state.busy);
+    if (state.view) batch = null;
+    else showGoalHint();
     if (state.liveLesson) garden.paintLive(state.liveLesson.frame);
   }
   function startInline(lesson) {
@@ -843,6 +972,57 @@
   async function write(url, body, { method = 'POST', busyText, success = '', after = null, grading = false } = {}) {
     if (state.busy) return; ++state.loadSequence; closeMenu(); state.grading = grading; busy(true, busyText); showMessage('');
     const sprout = window.SkillTreeControls?.grow(window.SkillTreeControls.pressed());
+    if (body.action==='start_quiz') {
+      const sheet=document.querySelector('.lesson-sheet');
+      state.lessonPosition={project:state.id,node:state.view.current_node_id,top:scrollY,
+        width:sheet?.offsetWidth,height:sheet?.offsetHeight,
+        widgets:Array.from(sheet?.querySelectorAll('.tutor-aids-host')||[],host=>host.offsetHeight)};
+    }
+    const source=state.view;
+    const fastReturn=body.action==='return_to_teaching' && source?.page_state==='quiz'
+      && source.project_id===state.id && !source.review_node_id && source.current_node_id
+      && source.assessment_id && source.quiz?.assessment_id===source.assessment_id
+      && source.quiz.node_id===source.current_node_id
+      && list(source.conversation).some(t=>!t.question && t.text);
+    if (body.action === 'return_to_teaching' && state.view?.quiz) {
+      const questions = [...document.querySelectorAll('#quiz-form .question')];
+      const visible = questions.find(q => q.getBoundingClientRect().bottom > innerHeight * .4) || questions.at(-1);
+      state.quizPosition = { project: state.id, id: state.view.quiz.assessment_id, index: questions.indexOf(visible) };
+    }
+    // Pending read-only mode omits the composer. On refresh, widgets also
+    // mount asynchronously. Retain the original extent to avoid clamping
+    // scrollY at the shorter temporary page's bottom.
+    let restoreExtent=()=>{};
+    if (fastReturn) {
+      body.assessment_id=source.assessment_id;
+      state.reading=source;
+      const stored=storage.read('lesson-position-'+state.id);
+      const pos=state.lessonPosition?.assessment===source.assessment_id ? state.lessonPosition : stored;
+      const same=pos?.project===state.id && pos.node===source.current_node_id &&
+        pos.assessment===source.assessment_id && Number.isFinite(pos.top);
+      restoreExtent=()=>{
+        const sheet=document.querySelector('.lesson-sheet');
+        if (!same || !sheet || pos.width!==sheet.offsetWidth || !Number.isFinite(pos.height)) return;
+        sheet.dataset.restored='true';
+        const hosts=sheet.querySelectorAll('.tutor-aids-host');
+        if (Array.isArray(pos.widgets) && hosts.length===pos.widgets.length) {
+          hosts.forEach((host,index)=>{
+            const height=pos.widgets[index];
+            if (Number.isFinite(height) && height>0 && height<4096) {
+              host.style.minHeight=height+'px';
+              host.style.display='block';
+            }
+          });
+        }
+        const missing=pos.height-sheet.offsetHeight;
+        if (missing>0 && missing<innerHeight*2) {
+          sheet.style.minHeight=pos.height+'px';
+        }
+      };
+      render();
+      restoreExtent();
+      window.scrollTo({top:same ? pos.top : 0,behavior:'instant'});
+    }
     // A silent client connection does not cancel or disprove the server's work.
     // Stop waiting for this response, then use the existing read-only recovery.
     const controller = new AbortController(), timeout = setTimeout(() => controller.abort(), 60000);
@@ -872,10 +1052,28 @@
       if (result?.project_id && !result.deleted) { state.id = result.project_id; state.view = result; storage.write('selection', { id: state.id, tab: state.tab }); }
       else if (state.id) await loadProject(state.id);
       garden.afterWrite(body, state.view, previousView);
-      $('modal').close(); refreshList().catch(()=>{});
+      const kept=fastReturn && result?.project_id===projectId && result?.current_node_id===source.current_node_id
+        && result.page_state==='learning';
+      const scroll=kept ? window.scrollY : 0;
+      $('modal').close();
+      if (kept) {
+        ++listSequence;
+        state.projects=state.projects.map(p=>p.project_id===projectId ? {...p,page_state:result.page_state} : p);
+      } else refreshList().catch(()=>{});
       if (state.liveLesson) finishInline(true); else render();
+      if (kept) restoreExtent();
       if (url==='/projects'||['confirm_profile','confirm_plan','submit_answer','return_to_teaching','return_to_current','start_quiz','replace_assessment'].includes(body.action))
-        window.scrollTo({top:0,behavior:'instant'});
+        window.scrollTo({top:scroll,behavior:'instant'});
+      if (body.action === 'start_quiz' && state.view?.quiz) {
+        if (state.lessonPosition?.project===state.id && state.lessonPosition.node===state.view.current_node_id) {
+          state.lessonPosition.assessment=state.view.quiz.assessment_id;
+          storage.write('lesson-position-'+state.id,state.lessonPosition);
+        }
+        const saved = state.quizPosition;
+        if (saved && saved.project === state.id && saved.id === state.view.quiz.assessment_id && saved.index > 0)
+          $('question-' + saved.index)?.scrollIntoView({block:'start', behavior:'instant'});
+        state.quizPosition = null;
+      }
       if (success) showMessage(success);
     } catch (error) {
       // A network error does not prove that the write failed. Read first and
@@ -894,6 +1092,18 @@
       } catch { showMessage('连接暂时中断。当前草稿已保留，恢复连接后请先刷新状态，核对是否已完成；本页没有自动重复提交。', 'error'); }
     } finally {
       clearTimeout(timeout);
+      if (reading() && fastReturn) {
+        const note=$('return-sync');
+        if(note) {
+          note.classList.add('unsynced');
+          note.textContent='本节只读 · 学习位置尚未确认。联网后请刷新状态。';
+          note.append(button('回到本机答题稿',()=>{
+            state.reading=null;
+            render();
+            $('question-'+(state.quizPosition?.index||0))?.scrollIntoView({block:'start',behavior:'instant'});
+          },'subtle'));
+        }
+      }
       if (confirmed) sprout?.done(); else sprout?.fail();
       state.pendingWrite = null;
       if (state.liveLesson) finishInline(); else busy(false);

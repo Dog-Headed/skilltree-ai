@@ -28,9 +28,8 @@ const path = require('node:path');
   }
   async function preset(subject = 'mathematics') {
     const pack = await api('/material-packs/' + subject);
-    const option = (await api('/material-packs')).find(item => item.subject === subject);
-    await page.locator('.preset-button').filter({ hasText: option.title }).click();
-    await page.locator('#create-form textarea[name="goal"]').filter({ visible: true }).waitFor();
+    // Legacy packs are still imported explicitly, independent of home inspiration.
+    await page.locator('#create-form textarea[name=goal]').fill(pack.profile.goal);
     await page.waitForFunction(topic => document.querySelector('#create-form textarea[name="goal"]').value === topic, pack.profile.goal);
     return pack;
   }

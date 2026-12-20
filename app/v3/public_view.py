@@ -98,12 +98,21 @@ def project_view(repo,base):
         objectives={o['objective_id']:o for n in (plan or {}).get('nodes',[]) for o in n['objectives']}
         transition=repo.conn.execute('SELECT result_json FROM learning_transitions WHERE project_id=? AND assessment_id=?',(pid,row['id'])).fetchone()
         feedback_guard=json.loads(transition[0])['guard'] if transition else None
+        selected={}
+        submitted=json.loads(row['answers_json'] or '{}')
+        for question in quiz['questions']:
+            qid=question['question_id']
+            if question['question_type'] not in ('single_choice','multiple_choice'):
+                continue
+            value=submitted.get(qid,[])
+            ids=[value] if isinstance(value,str) else value
+            selected[qid]={'prompt':question['prompt'],'choices':[opt['text'] for opt in question['options'] if opt['option_id'] in ids]}
         view['feedback']={'assessment_id':row['id'],'node_id':row['node_id'],
             'node_title':next((n['title'] for n in nodes if n['node_id']==row['node_id']),row['node_id']),
             'guard':feedback_guard,'grading_status':evaluation['grading_status'],
             'total_score':sum(r['score'] for r in evaluation['question_results']),
             'max_score':sum(r['max_score'] for r in evaluation['question_results']),
-            'question_scores':[{'question_id':r['question_id'],'score':r['score'],'max_score':r['max_score'],
+            'question_scores':[{**selected.get(r['question_id'],{}),'question_id':r['question_id'],'score':r['score'],'max_score':r['max_score'],
                                'feedback':privacy.public(r['feedback'],'请结合目标和自己的作答继续检查。',400)} for r in evaluation['question_results']],
             'objective_results':[{'objective_id':r['objective_id'],'observable_outcome':objectives[r['objective_id']]['observable_outcome'],
                                   'score_ratio':r['score_ratio'],'threshold':rules[r['objective_id']]['pass_threshold'],
@@ -111,8 +120,9 @@ def project_view(repo,base):
     view['conversation']=[]
     if view.get('learning_runtime_ready'):
         node_id=view.get('review_node_id') or view.get('current_node_id')
-        for row in repo.conn.execute('SELECT question,reply_json FROM tutor_turns WHERE project_id=? AND node_id=? ORDER BY created_at,rowid',(pid,node_id)):
+        receipts=repo.practice_answers(pid,node_id)
+        for row in repo.tutor_turns(pid,node_id):
             reply=json.loads(row['reply_json'])
-            view['conversation'].append({'question':row['question'],'text':reply['text'],'citations':citations(reply.get('citations',[])),**public_tutor_ui(reply)})
+            view['conversation'].append({'turn_id':row['request_id'],'practice_answers':receipts.get(row['request_id'],{}),'question':row['question'],'text':reply['text'],'citations':citations(reply.get('citations',[])),**public_tutor_ui(reply)})
         view['conversation']=view['conversation'][-12:]
     return view

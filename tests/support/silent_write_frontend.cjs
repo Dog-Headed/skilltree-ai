@@ -1,6 +1,6 @@
 const {chromium}=require('playwright'),assert=require('node:assert/strict'),fs=require('node:fs/promises'),{randomUUID}=require('node:crypto');
 (async()=>{
- const [baseURL,size,evidence]=process.argv.slice(2),width=Number(size),browser=await chromium.launch({headless:true,channel:'msedge'});
+ const [baseURL,size,evidence]=process.argv.slice(2),width=Number(size),browser=await chromium.launch({headless:true,...(process.env.SKILLTREE_TEST_CHROMIUM?{executablePath:process.env.SKILLTREE_TEST_CHROMIUM}:{channel:'msedge'})});
  try {
   const context=await browser.newContext({baseURL,viewport:{width,height:960}}),page=await context.newPage();
   const post=async(path,data)=>{const r=await context.request.post(path,{data});assert(r.ok());return r.json();};

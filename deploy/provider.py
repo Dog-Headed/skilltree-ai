@@ -96,7 +96,7 @@ class StructuredReply:
                         if key in value:raise _DuplicateContentField(key)
                         value[key]=item
                     return value
-                punctuation_repair = self.schema_name in {'LearningPlan', 'PlanContent'} and hasattr(self.schema, 'model_validate')
+                punctuation_repair = self.schema_name in {'LearningPlan', 'PlanContent', 'JointRoute'} and hasattr(self.schema, 'model_validate')
                 decoded, repairs = complete_json(text, object_pairs_hook=unique_members, repair_punctuation=punctuation_repair)
                 if repairs:
                     # SDK parsing used the original text. Re-validate the whole
@@ -131,6 +131,10 @@ class StructuredReply:
 
 
 class StrictProvider:
+    selection_quizzes = True
+    joint_routes = True
+    split_route_recovery = True
+
     def __init__(self, model, *, structured_model=None, tools_model=None):
         self.model = model
         self._structured_model = structured_model
@@ -183,11 +187,11 @@ def create_runtime_model(*, model=None, thinking=None, extra_body_override=None)
         kind = {'TextBatchScore': 'grade', 'TextGradeContent': 'grade', 'AssessmentQuiz': 'quiz', 'QuizContent': 'quiz', 'QuizContentWire': 'quiz',
                 'DiagnosisDecision': 'diagnosis', 'DiagnosisContent': 'diagnosis', 'TutorReply': 'tutor', 'TutorContent': 'tutor'}.get(name)
         timeout = TASK_TIMEOUTS.get(kind, 45) if kind else 120 if name in {
-            'LearningPlan', 'PlanContent', 'LearningPreparation', 'StudyNotes', 'StudyNotesContent'} else seconds
+            'LearningPlan', 'PlanContent', 'JointRoute', 'LearningPreparation', 'StudyNotes', 'StudyNotesContent'} else seconds
         # Aggregate the provider stream into one strictly checked result.
         # Receiving chunks avoids retrying a still-generating preparation
         # merely because its non-streaming HTTP response stayed silent.
-        return client(timeout, streaming=name in {'LearningPlan', 'PlanContent', 'LearningPreparation', 'StudyNotes', 'StudyNotesContent','TutorReply','TutorContent'})
+        return client(timeout, streaming=name in {'LearningPlan', 'PlanContent', 'JointRoute', 'LearningPreparation', 'StudyNotes', 'StudyNotesContent','TutorReply','TutorContent'})
     # Core injection remains an actual model. Route at the structured schema
     # boundary so its task-specific transports and strict adapters both apply.
     return content_model(StrictProvider(client(seconds), structured_model=structured_model,

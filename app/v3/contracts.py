@@ -403,7 +403,10 @@ class AssessmentQuestion(ContractModel):
             if self.question_type == "multiple_choice" and not isinstance(self.answer_key, list):
                 raise ValueError("多选题答案键必须为选项ID列表")
         elif self.options:
-            raise ValueError("文字与数值题不应带选择题选项")
+            # In-flight text/numeric attempts keep their old shape. Subsequent
+            # attempts on frozen policies accept only a bounded choice bank.
+            if not 2<=len(self.options)<=6 or len({o.text.strip() for o in self.options})!=len(self.options):
+                raise ValueError("备选项需要至少两个不同选项")
         if self.question_type == "numeric_scalar" and self.numeric_rules is None:
             raise ValueError("数值题需要冻结数值、单位和容差规则")
         if self.question_type != "numeric_scalar" and self.numeric_rules is not None:
@@ -530,7 +533,7 @@ class EvaluationResult(ContractModel):
 class PublicQuestion(ContractModel):
     question_id: Identity
     objective_ids: list[Identity]
-    question_type: QuestionType
+    question_type: QuestionType | Literal['fill_choice']
     prompt: Text
     max_score: float = Field(gt=0, allow_inf_nan=False)
     options: list[ChoiceOption]
@@ -543,10 +546,13 @@ class PublicQuiz(ContractModel):
 
     @classmethod
     def from_private(cls, quiz: AssessmentQuiz):
-        return cls(assessment_id=quiz.assessment_id, node_id=quiz.node_id, questions=[
-            PublicQuestion(**question.model_dump(include={"question_id", "objective_ids", "question_type", "prompt", "max_score", "options"}))
-            for question in quiz.questions
-        ])
+        def project(q):
+            item=q.model_dump(include={"question_id","objective_ids","question_type","prompt","max_score","options"})
+            if q.options and q.question_type!='multiple_choice':
+                item['question_type']='fill_choice' if '___' in q.prompt else 'single_choice'
+            return PublicQuestion(**item)
+        return cls(assessment_id=quiz.assessment_id,node_id=quiz.node_id,
+                   questions=[project(q) for q in quiz.questions])
 
 
 class PublicSource(ContractModel):

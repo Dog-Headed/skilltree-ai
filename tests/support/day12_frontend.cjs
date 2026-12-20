@@ -8,7 +8,7 @@ const path = require('node:path');
 (async () => {
   const [baseURL, scenario, evidence] = process.argv.slice(2);
   const browser = await chromium.launch({ headless: true,
-    ...(process.env.SKILLTREE_TEST_BROWSER_CHANNEL ? { channel: process.env.SKILLTREE_TEST_BROWSER_CHANNEL } : {}) });
+    ...(process.env.SKILLTREE_TEST_CHROMIUM ? {executablePath:process.env.SKILLTREE_TEST_CHROMIUM} : process.env.SKILLTREE_TEST_BROWSER_CHANNEL ? { channel: process.env.SKILLTREE_TEST_BROWSER_CHANNEL } : {}) });
   const context = await browser.newContext({ baseURL, viewport: { width: 1440, height: 960 } });
   const page = await context.newPage(); page.setDefaultTimeout(15000);
   const requests = [], errors = [], ids = [];

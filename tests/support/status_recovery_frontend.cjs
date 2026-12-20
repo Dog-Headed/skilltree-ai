@@ -4,7 +4,7 @@ const fs = require('node:fs/promises');
 const {randomUUID} = require('node:crypto');
 (async () => {
   const [baseURL, size, evidence] = process.argv.slice(2), width = Number(size);
-  const browser = await chromium.launch({headless: true, channel: 'msedge'});
+  const browser = await chromium.launch({headless: true, ...(process.env.SKILLTREE_TEST_CHROMIUM?{executablePath:process.env.SKILLTREE_TEST_CHROMIUM}:{channel:'msedge'})});
   const cases = [], errors = [];
   try {
     for (const outcome of ['failed', 'completed', 'navigation']) {

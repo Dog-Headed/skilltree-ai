@@ -15,7 +15,8 @@ from .contracts import ContractModel, Text, NumericRules, AssessmentQuiz, Source
 from .evaluators import UNIT_RULES, data
 
 CONTENT_MODE = 'content-v1'
-GENERATION_MODES = {'legacy', CONTENT_MODE}
+SELECTION_MODE = 'selection-v1'
+GENERATION_MODES = {'legacy', CONTENT_MODE, SELECTION_MODE}
 TYPE_EVALUATOR = {'single_choice':'choice_exact', 'multiple_choice':'choice_exact',
                   'numeric_scalar':'numeric_scalar', 'text':'text_rubric'}
 EVIDENCE_TYPES = {'choice':('single_choice','multiple_choice'),
@@ -89,6 +90,7 @@ class QuizContentContract:
     slots: tuple[QuestionSlot,...]
     numeric_abs_tolerance: float
     numeric_rel_tolerance: float
+    selection: bool = False
 
     def assemble(self, raw, *, project_id, node_id, assessment_id, snapshot, previous_assessment_id):
         content=self.schema.model_validate(data(raw));questions=[]
@@ -118,12 +120,17 @@ class QuizContentContract:
                     for i,identity in enumerate(slot.criterion_ids,1)]
                 # This total is derived, not a model field silently overwritten.
                 q['max_score']=fsum(c['max_score'] for c in q['rubric'])
+            if self.selection and slot.question_type in ('numeric_scalar','text'):
+                q['options']=[{'option_id':'option_'+str(i),'text':v} for i,v in enumerate(item.options,1)]
             questions.append(q)
-        return AssessmentQuiz(project_id=project_id,node_id=node_id,assessment_id=assessment_id,
+        quiz=AssessmentQuiz(project_id=project_id,node_id=node_id,assessment_id=assessment_id,
             snapshot=snapshot,previous_assessment_id=previous_assessment_id,questions=questions)
+        if self.selection:
+            validate_selections(quiz)
+        return quiz
 
 
-def build_content_contract(node, policy, bound):
+def build_content_contract(node, policy, bound, *, selection=False):
     """Allocate coverage before generation; merge only when the 10-item cap requires it."""
     objectives={o.objective_id:o for o in node.objectives}
     rules={r.objective_id:r for r in policy.objective_rules}
@@ -155,6 +162,9 @@ def build_content_contract(node, policy, bound):
                 if merged:break
             if merged:break
         if not merged:raise ValueError('Frozen coverage cannot fit the question limit; no objective was dropped')
+    if selection and 'multiple_choice' in policy.allowed_question_types:
+        groups=[('multiple_choice' if k=='single_choice' and i%3==1 else k,ids)
+                for i,(k,ids) in enumerate(groups)]
     fields={};slots=[];models={};rubric_models={}
     for index,(kind,goal_ids) in enumerate(groups,1):
         key='q'+str(index);citations=[];seen=set()
@@ -173,6 +183,8 @@ def build_content_contract(node, policy, bound):
             base={'single_choice':SingleChoiceContent,'multiple_choice':MultipleChoiceContent,
                   'numeric_scalar':NumericContent,'text':QuestionContent}[kind]
             extra={'source_refs':(list[Literal[refs]],Field(min_length=1,max_length=20))}
+            if selection:
+                extra['options']=(list[str],Field(min_length=3 if kind=='multiple_choice' else 2,max_length=6))
             if kind=='text':
                 size=len(criteria)
                 if size not in rubric_models:
@@ -183,7 +195,7 @@ def build_content_contract(node, policy, bound):
         fields[key]=(models[signature],...)
         slots.append(QuestionSlot(key,kind,goal_ids,criteria,tuple(citations)))
     return QuizContentContract(create_model('QuizContent',__base__=ContractModel,**fields),tuple(slots),
-        policy.numeric_abs_tolerance,policy.numeric_rel_tolerance)
+        policy.numeric_abs_tolerance,policy.numeric_rel_tolerance,selection)
 
 
 def content_payload(contract,node,policy,bound,previous_question_prompts):
@@ -204,6 +216,8 @@ def content_payload(contract,node,policy,bound,previous_question_prompts):
             goals.append(goal)
         slots[slot.key]={'question_type':slot.question_type,'goals':goals,'source_blocks':blocks,
             'output_fields':list(contract.schema.model_fields[slot.key].annotation.model_fields)}
+        if contract.selection and slot.question_type=='single_choice' and int(slot.key[1:])%3==0:
+            slots[slot.key]['format_hint']='适合时优先使用一个 ___ 空位，提供选项'
         if slot.criterion_ids:
             slots[slot.key]['rubric_slots']={'r'+str(i):{'frozen_standard_label':identity,
                 'goals':[objectives[k].observable_outcome for k in slot.objective_ids
@@ -212,3 +226,48 @@ def content_payload(contract,node,policy,bound,previous_question_prompts):
     return {'slots':slots,'previous_question_prompts':list(previous_question_prompts),
         'numeric_tolerance_ceiling':{'absolute':policy.numeric_abs_tolerance,'relative':policy.numeric_rel_tolerance},
         'supported_numeric_units':sorted(UNIT_RULES),'schema':contract.schema.model_json_schema()}
+
+
+def validate_selections(quiz):
+    import re
+    from .evaluators import evaluate_numeric_scalar
+
+    def normalized(value):
+        return re.sub(r'(?<=\d)[,，](?=\d{3}(?:[,，]\d{3})*(?!\d))','',value.casefold())
+
+    for q in quiz.questions:
+        values=[opt.text.strip() for opt in q.options]
+        if not 2 <= len(values) <= 6 or any(not s or len(s)>240 for s in values):
+            raise ValueError('每题须有2至6个简短、非空的备选项')
+        if len(set(normalized(s) for s in values)) != len(values):
+            raise ValueError('备选项不能重复')
+        if q.question_type == 'multiple_choice' and not 2 <= len(q.answer_key)<len(values):
+            raise ValueError('多选题至少两个正确选项，并保留干扰项')
+        if q.question_type=='numeric_scalar':
+            outcomes=[evaluate_numeric_scalar(q,v) for v in values]
+            if any(not o.result or o.grading_status!='graded' for o in outcomes) or sum(
+                    o.result.score==q.max_score for o in outcomes)!=1:
+                raise ValueError('数值题的备选项必须都可解析，且仅一个命中数值与单位规则')
+        if q.question_type=='text' and q.answer_key not in values:
+            raise ValueError('选择完整解释时，reference_answer 必须逐字等于唯一最佳选项')
+        if (q.question_type=='numeric_scalar' and q.prompt.count('___')!=1) or (
+                '___' in q.prompt and (q.question_type=='multiple_choice' or q.prompt.count('___')!=1)):
+            raise ValueError('选词填空只留一个 ___，多选不留空')
+
+
+def resolve_selections(quiz, answers):
+    """Convert bank choices for old frozen evaluator types only."""
+    out=dict(answers)
+    for q in quiz.questions:
+        if not q.options:
+            continue
+        value=out[q.question_id]
+        options={opt.option_id:opt.text for opt in q.options}
+        if q.question_type=='multiple_choice':
+            if not isinstance(value,list) or not value or len(set(value))!=len(value) or not set(value)<=options.keys():
+                raise ValueError('请选择有效且不重复的选项')
+        elif not isinstance(value,str) or value not in options:
+            raise ValueError('请选择一个有效选项')
+        elif q.question_type in ('numeric_scalar','text'):
+            out[q.question_id]=options[value]
+    return out

@@ -27,17 +27,43 @@ function Panels({ props, steps }) {
   </Card>;
 }
 
-function Practice({ props }) {
-  const [choice, setChoice] = useState(null);
-  const [submitted, setSubmitted] = useState(false);
+const AnswerContext = React.createContext(null);
+function Practice({ props, kind }) {
+  const bridge = React.useContext(AnswerContext);
   const { title, question, options, correct, explanation } = props;
+  const prior = bridge?.previous?.(kind) || [];
+  const [choice, setChoice] = useState(prior);
+  const locked = React.useRef(Boolean(prior.length));
+  const [submitted, setSubmitted] = useState(locked.current);
+  const multiple = kind === "multiple", single = kind === "practice";
+  const answer = multiple ? correct : [correct];
+  const right = choice.length === answer.length && choice.every(i => answer.includes(i));
+  function send(next) {
+    if (locked.current || next.length !== answer.length) return;
+    locked.current = true;
+    if (bridge?.submit?.(kind, props, next) === false) {
+      locked.current = false;
+      return;
+    }
+    setSubmitted(true);
+  }
+  function pick(i) {
+    if (locked.current) return;
+    const next = !multiple ? [i] : choice.includes(i) ? choice.filter(v => v !== i) : [...choice, i];
+    setChoice(next);
+    if (!single) send(next);
+  }
   return <Card category="随堂练习 · 不计分" title={title}>
     <p>{question}</p>
+    <small>{single ? "单选，确认后发给导师" : multiple ? "选两项，选满自动发送" : "选一项填空，选好自动发送"}</small>
     <div className="aid-options practice" role="group" aria-label="选择练习答案">
-      {options.map((option, i) => <Choice key={i} selected={choice === i} onClick={() => { setChoice(i); setSubmitted(false); }}>{option}</Choice>)}
+      {options.map((option, i) => <button key={i} type="button" className="aid-choice"
+        aria-pressed={choice.includes(i)} disabled={submitted || bridge?.readOnly}
+        onClick={() => pick(i)}>{option}</button>)}
     </div>
-    <button className="btn subtle" type="button" disabled={choice === null} onClick={() => setSubmitted(true)}>查看练习反馈</button>
-    {submitted && <p className="aid-explanation" role="status"><strong>{choice === correct ? "选对了。" : "这次没选对。"}</strong> {explanation}</p>}
+    {single && !submitted && <button className="btn subtle" type="button" disabled={!choice.length || bridge?.readOnly}
+      onClick={() => send(choice)}>{bridge ? "确认并发送" : "查看练习反馈"}</button>}
+    {submitted && <p className="aid-explanation" role="status"><strong>{right ? "选对了。" : "这次没选对。"}</strong> {explanation}</p>}
   </Card>;
 }
 
@@ -99,11 +125,15 @@ const registry = {
   LessonAids: ({ children }) => <div className="lesson-aids" aria-label="互动讲解">{children}</div>,
   LessonSteps: ({ element }) => <Panels steps props={element.props} />,
   LessonCompare: ({ element }) => <Panels props={element.props} />,
-  LessonPractice: ({ element }) => <Practice props={element.props} />,
+  LessonPractice: ({ element }) => <Practice kind="practice" props={element.props} />,
+  LessonMultiple: ({ element }) => <Practice kind="multiple" props={element.props} />,
+  LessonFill: ({ element }) => <Practice kind="fill" props={element.props} />,
   EssLab: ({ element }) => <EssLab props={element.props} />,
 };
 const fields = {
   LessonAids: [], LessonSteps: ["title", "items"], LessonCompare: ["title", "items"],
+  LessonMultiple: ["title", "question", "options", "correct", "explanation"],
+  LessonFill: ["title", "question", "options", "correct", "explanation"],
   LessonPractice: ["title", "question", "options", "correct", "explanation"],
   EssLab: ["title", "instruction"],
 };
@@ -129,11 +159,15 @@ function valid(spec) {
       if (!Array.isArray(e.props.items) || e.props.items.length < 2
           || e.props.items.length > (e.type === "LessonSteps" ? 4 : 3)
           || !e.props.items.every(item => validKeys(item, ["title", "body"]) && text(item.title, 112) && text(item.body, 520))) return false;
-    } else if (e.type === "LessonPractice") {
+    } else if (["LessonPractice", "LessonMultiple", "LessonFill"].includes(e.type)) {
+      const indices = e.type === "LessonMultiple" ? e.props.correct : [e.props.correct];
+      if (e.type === "LessonFill" && e.props.question?.split?.("___").length !== 2) return false;
+      if (!Array.isArray(indices) || indices.length !== (e.type === "LessonMultiple" ? 2 : 1)
+          || new Set(indices).size !== indices.length) return false;
       if (!text(e.props.question, 520) || !text(e.props.explanation, 520) || !Array.isArray(e.props.options)
           || e.props.options.length !== 3 || new Set(e.props.options).size !== 3
           || !e.props.options.every(option => text(option, 192))
-          || ![0, 1, 2].includes(e.props.correct)) return false;
+          || !indices.every(i => [0, 1, 2].includes(i))) return false;
     } else if (!text(e.props.instruction, 520)) return false;
   }
   return true;
@@ -146,7 +180,7 @@ class TextFallback extends React.Component {
 }
 
 const roots = new Map();
-export function mount(host, spec) {
+export function mount(host, spec, bridge = null) {
   if (!valid(spec)) return false;
   let root = roots.get(host);
   if (!root) {
@@ -154,7 +188,7 @@ export function mount(host, spec) {
     roots.set(host, root);
   }
   root.render(<TextFallback><JSONUIProvider registry={registry}>
-    <Renderer spec={spec} registry={registry} />
+    <AnswerContext.Provider value={bridge}><Renderer spec={spec} registry={registry} /></AnswerContext.Provider>
   </JSONUIProvider></TextFallback>);
   return true;
 }

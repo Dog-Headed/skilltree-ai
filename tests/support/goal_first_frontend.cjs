@@ -1,7 +1,7 @@
 const {chromium}=require('playwright');const assert=require('node:assert/strict');const fs=require('node:fs/promises');
 (async()=>{
  const [baseURL,size,evidence]=process.argv.slice(2),width=Number(size);
- const browser=await chromium.launch({headless:true,channel:'msedge'});
+ const browser=await chromium.launch({headless:true,...(process.env.SKILLTREE_TEST_CHROMIUM?{executablePath:process.env.SKILLTREE_TEST_CHROMIUM}:{channel:'msedge'})});
  const context=await browser.newContext({baseURL,viewport:{width,height:width===390?844:960},reducedMotion:'no-preference'});
  const page=await context.newPage();page.setDefaultTimeout(15000);
  const requests=[],errors=[],ids=[];

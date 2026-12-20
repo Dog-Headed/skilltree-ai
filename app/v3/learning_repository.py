@@ -62,14 +62,57 @@ class LearningRepository(V3Repository):
         row=self.conn.execute('SELECT * FROM node_runtime WHERE project_id=? AND node_id=?',(project_id,node_id)).fetchone()
         return dict(row) if row else None
 
+    def practice_answers(self,project_id,node_id):
+        receipts={}
+        for row in self.conn.execute("""SELECT c.event_json FROM tutor_turns t JOIN learning_commands c
+                ON c.project_id=t.project_id AND c.request_id=t.request_id
+                WHERE t.project_id=? AND t.node_id=? AND t.question IS NOT NULL
+                AND c.event_json LIKE '%"practice_answer"%'""",(project_id,node_id)):
+            selection=json.loads(row[0]).get('practice_answer')
+            if selection:
+                receipts.setdefault(selection['turn_id'],{})[selection['kind']]=selection['picks']
+        return receipts
+
+    def validate_practice(self,project_id,node_id,selection):
+        turn,kind,picks=selection['turn_id'],selection['kind'],selection['picks']
+        row=self.conn.execute('SELECT reply_json FROM tutor_turns WHERE project_id=? AND node_id=? AND request_id=?',
+                              (project_id,node_id,turn)).fetchone()
+        if not row:
+            raise ConflictError('This exercise belongs to another lesson')
+        elements=((json.loads(row[0]).get('teaching_ui') or {}).get('spec') or {}).get('elements',{})
+        component={'practice':'LessonPractice','multiple':'LessonMultiple','fill':'LessonFill'}[kind]
+        card=next((e['props'] for e in elements.values() if e['type']==component),None)
+        if (not card or len(set(picks))!=len(picks) or len(picks)!=(2 if kind=='multiple' else 1)
+                or any(i<0 or i>=len(card['options']) for i in picks)):
+            raise ValueError('Incomplete practice answer')
+        if kind in self.practice_answers(project_id,node_id).get(turn,{}):
+            raise ConflictError('Exercise already answered')
+
+    def tutor_turns(self, project_id, node_id, *, exclude_request_id='', limit=12):
+        """Keep the latest lesson even after the Q&A window has filled up."""
+        args=(project_id,node_id,exclude_request_id)
+        sql=("SELECT rowid,request_id,question,reply_json FROM tutor_turns "
+             "WHERE project_id=? AND node_id=? AND request_id<>? ")
+        opening=self.conn.execute(sql+"AND question IS NULL ORDER BY rowid DESC LIMIT 1",args).fetchone()
+        asked=self.conn.execute(sql+"AND question IS NOT NULL ORDER BY rowid DESC LIMIT ?",
+                                (*args,limit-int(opening is not None))).fetchall()
+        return ([opening] if opening else []) + list(reversed(asked))
+
     def tutor_history(self,project_id,node_id,*,exclude_request_id):
-        result=[]
-        for row in self.conn.execute('SELECT * FROM tutor_turns WHERE project_id=? AND node_id=? AND request_id<>? ORDER BY created_at,rowid',
-                                     (project_id,node_id,exclude_request_id)):
+        history=[]
+        for row in self.tutor_turns(project_id,node_id,exclude_request_id=exclude_request_id,limit=7):
+            reply=json.loads(row['reply_json'])
+            text=reply['text']
+            spec=(reply.get('teaching_ui') or {}).get('spec',{})
+            cards=[e['props'] for e in spec.get('elements',{}).values() if e.get('props')]
+            if cards:
+                text+="\n随堂卡片："+encode(cards)
             if row['question']:
-                result.extend([{'role':'user','content':row['question'],'node_id':node_id},
-                    {'role':'assistant','content':json.loads(row['reply_json'])['text'],'node_id':node_id}])
-        return result[-12:]
+                history.extend([{'role':'user','content':row['question'],'node_id':node_id},
+                                {'role':'assistant','content':text,'node_id':node_id}])
+            else:
+                history.append({'role':'opening','content':text[:3200],'node_id':node_id})
+        return history
 
     def save_tutor(self,project_id,node_id,request_id,question,reply):
         with self.transaction():
@@ -135,7 +178,7 @@ class LearningRepository(V3Repository):
                     'evaluation':json.loads(row['evaluation_json']),'answers':json.loads(row['answers_json'])})
         return result[-12:]
 
-    def apply_transition(self,project_id,assessment_id):
+    def apply_transition(self,project_id,assessment_id,*,defer_teaching=False):
         from .guard import decide_progress
         from .diagnosis import DiagnosisDecision
         with self.transaction():
@@ -174,6 +217,10 @@ class LearningRepository(V3Repository):
                     review_node_id=diagnosis.get('review_node_id') if guard.effective_action=='revisit_prerequisite' else None,
                     question=None,tutor_request_id='after_'+assessment_id)
                 self.mark(project_id,'learning');route='teach'
+            if defer_teaching and route=='teach':
+                # Save the unlock before starting a separately recoverable lesson.
+                self.change_session(project_id,last_tutor_json=None)
+                route='wait'
             result={'next_step':route,'guard':guard.model_dump()}
             self.conn.execute('INSERT INTO learning_transitions VALUES (?,?,?)',(project_id,assessment_id,encode(result)))
         return result

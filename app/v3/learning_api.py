@@ -53,6 +53,8 @@ class LegacyWriteError(Exception):
 def create_learning_app(paths=V3Paths(), *, llm=None, legacy_business_path=None, legacy_checkpoint_path=None, quiz_generation_mode='legacy', preparation_generation_mode='legacy'):
     """No automatic business/schema migration or legacy checkpoint execution."""
     from .legacy import LegacyHistory
+    if llm is None or getattr(llm,'selection_quizzes',False) is True:
+        quiz_generation_mode='selection-v1'
     learning=LearningService(paths,llm=llm,quiz_generation_mode=quiz_generation_mode)
     preparation=PreparationService(paths,llm=llm,quiz_generation_mode=quiz_generation_mode,preparation_generation_mode=preparation_generation_mode)
     legacy=LegacyHistory(legacy_business_path or PROJECT_ROOT/'data'/'learning.sqlite',

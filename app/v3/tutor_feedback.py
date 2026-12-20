@@ -101,7 +101,8 @@ def build_tutor_feedback(repo,project_id,session):
         question=questions[result.question_id]
         if result.score==result.max_score and failed_ids and not failed_ids.intersection(question.objective_ids):continue
         answer=answers[result.question_id]
-        text=answer if isinstance(answer,str) else ', '.join(answer)
+        options={o.option_id:o.text for o in question.options}
+        text=', '.join(options.get(v,v) for v in ([answer] if isinstance(answer,str) else answer))
         responses.append(FeedbackAnswer(question_id=result.question_id,objective_ids=question.objective_ids,
             prompt=question.prompt[:160],student_answer_excerpt=text[:400],answer_truncated=len(text)>400,
             score=result.score,max_score=result.max_score,

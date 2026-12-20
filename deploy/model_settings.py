@@ -168,6 +168,10 @@ _current_model = ContextVar('skilltree_account_model', default=None)
 
 class AccountModel:
     """A real model proxy, resolved inside each HTTP/job context, never globally."""
+    selection_quizzes = True
+    joint_routes = True
+    split_route_recovery = True
+
     def current(self):
         model = _current_model.get()
         if model is None:

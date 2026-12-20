@@ -195,7 +195,8 @@ def _historical_entries(history, *, quiz, node):
                         # already identity/anchor-validated stored quiz.
                         "questions": [{"question_id": question.question_id,
                                        "prompt": question.prompt,
-                                       "question_type": question.question_type}
+                                       "question_type": question.question_type,
+                                       **({"options":[o.model_dump() for o in question.options]} if question.options else {})}
                                       for question in AssessmentQuiz.model_validate(record["quiz"]).questions]
                                      if record.get("quiz") is not None else []})
     return entries
@@ -227,7 +228,8 @@ def _current_context(quiz, evaluation, node, policy, completed_node_ids):
         "snapshot": quiz.snapshot.model_dump(), "node": node.model_dump(),
         "policy": node_policy, "grading_status": evaluation.grading_status,
         "frozen_questions": [{"question_id": question.question_id,"prompt": question.prompt,
-                              "rubric": [criterion.model_dump() for criterion in question.rubric]}
+                              "rubric": [criterion.model_dump() for criterion in question.rubric],
+                              **({"options":[o.model_dump() for o in question.options]} if question.options else {})}
                              for question in quiz.questions],
         "question_results": [_without_empty(item.model_dump()) for item in evaluation.question_results],
         "uncertainty_reasons": evaluation.uncertainty_reasons, "missing_evidence": evaluation.missing_evidence,
@@ -387,3 +389,28 @@ def diagnose(*, quiz, evaluation, node, policy, history, completed_node_ids, llm
 
     return invoke_with_shared_budget(invoke_fn=invoke, validate_fn=validate, budget=budget,
                                      operation="v3_final_diagnosis")
+
+
+def rule_diagnosis(quiz,evaluation,node,policy,completed_node_ids,profile,answers):
+    """Keep ambiguous prerequisite attribution with Diagnosis."""
+    from .guard import decide_progress
+    quiz,evaluation,node,policy=_validate_inputs(quiz,evaluation,node,policy)
+    if (evaluation.grading_status!='graded' or not evaluation.evidence or
+            any(q.question_type=='text' for q in quiz.questions)):
+        return None
+    failed=[r for r in evaluation.question_results if r.score!=r.max_score]
+    if not set(node.prerequisite_ids)<=set(completed_node_ids):
+        return None
+    refs=list(dict.fromkeys(e for r in (failed or evaluation.question_results) for e in r.evidence_ids))
+    if not refs:
+        return None
+    facts=dict(project_id=quiz.project_id,node_id=node.node_id,assessment_id=quiz.assessment_id,
+               snapshot=quiz.snapshot,evidence_ids=refs[:100])
+    candidate=DiagnosisDecision(**facts,action='advance',reason='客观题成绩满足本节目标、总分和先修条件。')
+    guard=decide_progress(quiz=quiz,evaluation=evaluation,node=node,policy=policy,profile=profile,
+        completed_node_ids=completed_node_ids,diagnosis=candidate,answers=answers)
+    if guard.passed:
+        return candidate
+    if not failed or node.prerequisite_ids:
+        return None
+    return DiagnosisDecision(**facts,action='remediate',reason='先巩固本节未答对的目标，再换题复测。')

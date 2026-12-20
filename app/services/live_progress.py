@@ -77,7 +77,7 @@ def tutor_preview(allowed, reject, *, compile_cards=None):
 
 
 def phase_for_task(key):
-    stage={'scope':'scope','notes':'notes','guided_plan':'plan','plan':'plan','tutor':'teaching',
+    stage={'scope':'scope','notes':'notes','route':'plan','guided_plan':'plan','plan':'plan','tutor':'teaching',
            'quiz':'quiz','grade':'grade','diagnosis':'diagnosis','quality_review':'review'}.get(key.split(':')[0])
     reporter=_reporter.get()
     if reporter and stage:reporter.phase(stage)
@@ -85,7 +85,7 @@ def phase_for_task(key):
 
 def phase_for_schema(name):
     key={'LearningPreparation':'scope','LearningPreparationContent':'scope','ScopeContent':'scope',
-         'StudyNotes':'notes','StudyNotesContent':'notes','LearningPlan':'plan','PlanContent':'plan',
+         'StudyNotes':'notes','StudyNotesContent':'notes','LearningPlan':'plan','JointRoute':'plan','PlanContent':'plan',
          'TutorReply':'tutor','TutorContent':'tutor','AssessmentQuiz':'quiz','QuizContent':'quiz','QuizContentWire':'quiz',
          'TextBatchScore':'grade','TextGradeContent':'grade','DiagnosisDecision':'diagnosis','DiagnosisContent':'diagnosis',
          'QualityReview':'quality_review','QualityReviewContent':'quality_review'}.get(name)

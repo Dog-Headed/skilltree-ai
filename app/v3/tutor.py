@@ -589,12 +589,20 @@ def generate_tutor_reply(*, profile, node, mode: TutorMode, contexts: list, hist
         reply_doc["properties"].pop(field, None)
     if interactive:
         reply_doc["properties"]["teaching_aids"] = {"type": "array", "maxItems": 3}
+    opening = None
+    if isinstance(history,list) and history and isinstance(history[0],dict) and history[0].get("role")=="opening":
+        if history[0].get("node_id")==node.node_id:
+            opening=history[0]["content"]
+        history=history[1:]
     recent = recent_complete_tutor_rounds(history, node.node_id, limit=SERVER_LIMITS.tutor_history_turns)
     data = {"data_kind": "tutor_input", "profile": profile.model_dump(), "node": node.model_dump(),
             "mode": mode, "exploration": exploration, "teaching_contexts": parsed,
             "history": recent, "question": question, "tutor_reply_schema": reply_doc,
             "remediation_feedback": feedback.model_dump() if feedback is not None else None,
             "history_limit": "至多当前节点最近6轮完整对话；额度不足时只移除最旧的完整轮次"}
+    if opening:
+        data["current_lesson"]=opening
+        data["lesson_context"]="current_lesson 是本节最近一次讲解，history 是本节点的完整问答。根据前文解释代词。补弱依据本次反馈。随堂回答只作反馈，不改变成绩。"
     if interactive:
         data["teaching_ui_rules"] = teaching_rules(allow_ess, opening=mode == "normal")
         # Optional UI never consumes the reserve required for the original text.
@@ -605,6 +613,9 @@ def generate_tutor_reply(*, profile, node, mode: TutorMode, contexts: list, hist
     # Reserve room for bounded validation feedback. Never split a dialogue round
     # or source block; source/schema overflow gets an explicit exit.
     while sum(len(str(message.content)) for message in _messages(data, enforce_limit=False)) + _REPAIR_RESERVE > SERVER_LIMITS.max_context_characters:
+        if len(data["history"])<=2 and data.pop("current_lesson",None):
+            data.pop("lesson_context",None)
+            continue
         if not data["history"]:
             raise ContextBudgetExceeded("Tutor资料与请求本身超过上下文上限，无法保留输出修复空间")
         end = next((index + 1 for index, value in enumerate(data["history"]) if value["role"] == "assistant"), len(data["history"]))

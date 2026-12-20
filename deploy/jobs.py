@@ -219,6 +219,8 @@ class JobRunner:
         self.lease = WorkerLease(str(store.database) + '.worker.lock')
         self.tasks = []
         self.stopping = False
+        self.wake = asyncio.Event()
+        self.completions = {}
 
     async def start(self):
         if self.tasks:
@@ -233,6 +235,7 @@ class JobRunner:
 
     async def stop(self):
         self.stopping = True
+        self.wake.set()
         try:
             if self.tasks:
                 done, pending = await asyncio.wait(self.tasks, timeout=150)
@@ -248,9 +251,18 @@ class JobRunner:
             try:
                 job = await asyncio.to_thread(self.store.claim)
                 if not job:
-                    await asyncio.sleep(0.15)
+                    try:
+                        await asyncio.wait_for(self.wake.wait(), timeout=.5)
+                    except asyncio.TimeoutError:
+                        pass
+                    self.wake.clear()
                     continue
-                await self.execute(job)
+                signal = self.completions[job["id"]] = asyncio.Event()
+                try:
+                    await self.execute(job)
+                finally:
+                    self.completions.pop(job["id"], None)
+                    signal.set()
             except asyncio.CancelledError:
                 raise
             except Exception:

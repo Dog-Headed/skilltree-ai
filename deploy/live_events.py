@@ -53,7 +53,14 @@ async def serve_events(gateway, scope, receive, send, job_id, account, token):
                 last=encoded;last_frame=value;heartbeat=now
             elif now-heartbeat>=10:
                 yield ': keepalive\n\n';heartbeat=now
-            await asyncio.sleep(.25)
+            finished = getattr(gateway.runner, "completions", {}).get(job_id)
+            if finished is None:
+                await asyncio.sleep(.06)
+            else:
+                try:
+                    await asyncio.wait_for(finished.wait(), timeout=.25)
+                except asyncio.TimeoutError:
+                    pass
         yield 'event: closed\ndata: {}\n\n'
 
     try:

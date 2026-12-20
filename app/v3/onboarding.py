@@ -101,6 +101,10 @@ def _structured(model, budget, schema, payload, instruction, *, validator=None, 
     structured=model.with_structured_output(schema,method='json_mode')
     def invoke(repair):
         output_schema = schema.model_json_schema()
+        if schema.__name__ == 'JointRoute' and payload['user_material_catalog']:
+            output_schema['properties']['sections']['maxItems'] = 0
+            refs = output_schema['$defs']['RouteGoal']['properties']['refs']
+            refs['items']['maximum'] = len(payload['user_material_catalog'])
         if schema is StudyNotes:
             # A generation hint, not a migration of the 6000-character contract:
             # old cached notes remain readable and every branch still needs coverage.
@@ -118,6 +122,9 @@ def _structured(model, budget, schema, payload, instruction, *, validator=None, 
         if repair:messages.append(HumanMessage(content=encode({'validation_error':repair.error_message,'instruction':'修复完整输出，保持任务和来源范围。'})))
         try:return structured.invoke(messages)
         except (ValidationError,OutputParserException) as exc:
+            if schema.__name__ == 'JointRoute':
+                from .route_diagnostics import rejection
+                raise rejection(exc,'parse',budget.request_count) from exc
             raise ModelOutputValidationError('学习准备结构非法：'+compact_parse_error(exc)) from exc
     def validate(raw):
         try:
@@ -126,13 +133,16 @@ def _structured(model, budget, schema, payload, instruction, *, validator=None, 
             if validator:validator(result)
             return result
         except (ValueError,ValidationError) as exc:
+            if schema.__name__ == 'JointRoute':
+                from .route_diagnostics import rejection
+                raise rejection(exc,'scope',budget.request_count) from exc
             detail=compact_parse_error(exc) if compact and isinstance(exc,ValidationError) else str(exc)
             raise ModelOutputValidationError(detail) from exc
     return invoke_with_shared_budget(invoke_fn=invoke,validate_fn=validate,budget=budget,
         operation=f'{PROMPT_VERSION}:{schema.__name__}')
 
 
-def infer_scope(model,budget,payload,*,generation_mode='legacy'):
+def infer_scope(model,budget,payload,*,generation_mode='legacy',route_check=None):
     from .preparation_content import GENERATION_MODES, scope_payload
     from .planning_contract import assessment_contract
     if generation_mode not in GENERATION_MODES:raise ValueError('Unknown preparation generation contract')
@@ -165,7 +175,22 @@ def infer_scope(model,budget,payload,*,generation_mode='legacy'):
         '遵守assessment_contract，区分讲解操作步骤与认证实际操作：编程可学习代码阅读、命令含义及文字代码作答，不承诺系统执行或验证真实运行。'
         '若本课必须实际验证听说、实验、代码执行等尚未支持能力，选unsupported，说明当前边界。'
         '学习目标与测评任务分开：能讲清某段历史可以训练讲解稿和文字问答，不能声称已评价真实口头表现。'
-        '根据具体目标挑选已实现评价能力，解释步骤选text_rubric；不要默认要求所有题型。')
+        + ('本轮仅choice_exact，安排辨析、选择解释、带选项填空等可判定任务，不要求撰写答案，不认证独立写作或真实操作。'
+         if payload.get('available_evaluators')==['choice_exact'] else
+         '根据具体目标挑选已实现评价能力，解释步骤选text_rubric；不要默认要求所有题型。'))
+    if route_check is not None:
+        from .joint_route import JointRoute, INSTRUCTION
+        def validate_route(route):
+            validate(route.scope)
+            route_check(route)
+        data = scope_payload(payload)
+        for position, chunk in enumerate(data['user_material_catalog'], 1):
+            chunk['slot'] = position
+        source_rule = ('本次有上传。sections必须是[]。每个refs只引用上传材料的slot整数。'
+                       if data['user_material_catalog'] else
+                       '若本次可学，逐项核对scope_in与sections数量和顺序相同，每项都有目标引用。')
+        return _structured(model,budget,JointRoute,data,instruction+INSTRUCTION+source_rule,
+                           validator=validate_route)
     if generation_mode=='content-v1':
         return _structured(model,budget,LearningPreparation,scope_payload(payload),instruction,
             validator=validate)
@@ -252,6 +277,19 @@ def _prepared_context_matches(repo, pid, record, profile, intent, payload, gener
     applied = record.get('applied_request_id')
     if not applied or record.get('basis') != 'ai_generated' or payload['user_material_catalog']:
         return False
+    from .joint_route import JointRoute, VERSION
+    joint = repo.conn.execute('SELECT * FROM model_tasks WHERE project_id=? AND task_key=?',
+                              (pid,'route:'+applied)).fetchone()
+    if joint and joint['status'] != 'invalid':
+        inputs = {**payload,'generation_contract': VERSION}
+        if generation_mode != 'notes-outline-v1' or joint['status'] != 'completed' or not joint['result_json']:
+            return False
+        if joint['input_hash'] != sha256(encode(inputs).encode()).hexdigest():
+            return False
+        draft = JointRoute.model_validate_json(joint['result_json'])
+        if _inferred_profile(draft.scope, intent, profile) != profile:
+            return False
+        return _same_notes(repo,pid,record,draft.notes(profile))
     scope_row = repo.conn.execute('SELECT * FROM model_tasks WHERE project_id=? AND task_key=?',
         (pid, 'scope:'+applied)).fetchone()
     if not scope_row or scope_row['status'] != 'completed' or not scope_row['result_json']:
@@ -269,6 +307,10 @@ def _prepared_context_matches(repo, pid, record, profile, intent, payload, gener
     if notes_row['input_hash'] != sha256(encode(note_payload).encode()).hexdigest():
         return False
     notes = StudyNotes.model_validate(json.loads(notes_row['result_json']))
+    return _same_notes(repo,pid,record,notes)
+
+
+def _same_notes(repo,pid,record,notes):
     documents = [s for s in repo.list_sources(pid) if s['source_id'] == record['generated_source_id']]
     if not documents:
         return False
@@ -276,14 +318,21 @@ def _prepared_context_matches(repo, pid, record, profile, intent, payload, gener
     return latest['content'] == notes.content
 
 
-def prepare(paths,pid,event,*,llm,generation_mode='legacy'):
-    """Durable infer -> optional notes -> atomic scope facts. Stable on reentry."""
+def prepare(paths,pid,event,*,llm,generation_mode='legacy',selection=False):
+    """Return a checked joint draft, True for separate planning, or False at a scope gate."""
     from .preparation_content import GENERATION_MODES
     if generation_mode not in GENERATION_MODES:raise ValueError('Unknown preparation generation contract')
     with V3Repository(paths) as repo:
         record=metadata(repo,pid)
         if not record:return True
-        if record['applied_request_id']==event['request_id']:return True
+        applied = record['applied_request_id']==event['request_id']
+        # A split recovery can leave both keys. Resume its scope before
+        # revisiting the invalid joint task after a checkpoint interruption.
+        prior = repo.conn.execute('SELECT task_key FROM model_tasks WHERE project_id=? AND task_key IN (?,?) ORDER BY task_key DESC',
+            (pid,'scope:'+event['request_id'],'route:'+event['request_id'])).fetchone()
+        joint = (prior['task_key'].startswith('route:') if prior else
+                 selection and generation_mode=='notes-outline-v1' and getattr(llm,'joint_routes',False) is True)
+        if applied and (not prior or not joint):return True
         project=repo.get_project(pid);catalog=user_catalog(repo,pid)
         profile=LearningProfile.model_validate(project['profile'])
         intent=LearningIntent(goal=profile.goal,prior_knowledge='\n'.join(profile.prior_knowledge.self_reported),
@@ -297,12 +346,50 @@ def prepare(paths,pid,event,*,llm,generation_mode='legacy'):
             return False
         payload={'intent':intent.model_dump(),'user_material_catalog':catalog,'adjustment':project['planning_feedback'],
                  'prompt_version':PROMPT_VERSION,'available_evaluators':['choice_exact','numeric_scalar','text_rubric']}
+        if selection:
+            payload['available_evaluators']=['choice_exact']
         if generation_mode=='content-v1':payload['generation_contract']=generation_mode
-        if _prepared_context_matches(repo, pid, record, profile, intent, payload, generation_mode):
+        if not applied and not prior and _prepared_context_matches(repo, pid, record, profile, intent, payload, generation_mode):
             log_event('preparation_reused',project_id=pid,node='scope_and_notes',outcome='cache_hit')
             return True
-    scope=run_preparation_task(paths,pid,op,'scope:'+event['request_id'],payload,LearningPreparation,
-        lambda model,budget:infer_scope(model,budget,payload,generation_mode=generation_mode),llm=llm)
+    draft = None
+    if joint:
+        from .joint_route import JointRoute, VERSION
+        from .preparation_feedback import guarded_plan
+        from .planner import _catalog
+        _catalog(catalog,pid)
+        inputs = {**payload,'generation_contract': VERSION}
+        key = 'route:'+event['request_id']
+        def check(route):
+            route.check(pid, _inferred_profile(route.scope,intent,profile), catalog)
+        def generate(model,budget):
+            return infer_scope(model,budget,payload,generation_mode=generation_mode,route_check=check)
+        from .model_tasks import LogicalTaskExhausted
+        from .preparation_feedback import RepeatedPlanFailure
+        try:
+            draft = guarded_plan(paths,pid,key,inputs,VERSION,llm,
+                lambda:run_preparation_task(paths,pid,op,key,inputs,JointRoute,generate,llm=llm))
+        except RepeatedPlanFailure:
+            raise
+        except (ModelOutputValidationError, LogicalTaskExhausted):
+            # Only recover an actual terminal output rejection. Never relax
+            # account, source, quota, task ownership, or network failures.
+            if applied or getattr(llm,'split_route_recovery',False) is not True:
+                raise
+            with V3Repository(paths) as repo:
+                rejected = repo.conn.execute(
+                    "SELECT 1 FROM model_tasks WHERE project_id=? AND task_key=? "
+                    "AND status='invalid' AND error_type='ModelOutputValidationError' "
+                    "AND output_repairs>0 AND result_json IS NULL", (pid,key)).fetchone()
+            if not rejected:
+                raise
+            log_event('route_recovery',operation='JointRoute',outcome='split')
+        if applied:return draft
+    if draft is not None:
+        scope = draft.scope
+    else:
+        scope=run_preparation_task(paths,pid,op,'scope:'+event['request_id'],payload,LearningPreparation,
+            lambda model,budget:infer_scope(model,budget,payload,generation_mode=generation_mode),llm=llm)
     if scope.basis in ('requires_material','unsupported'):
         with V3Repository(paths) as repo,repo.transaction():
             repo.conn.execute('UPDATE guided_projects SET basis=?,message=? WHERE project_id=?',(scope.basis,scope.explanation,pid))
@@ -311,7 +398,7 @@ def prepare(paths,pid,event,*,llm,generation_mode='legacy'):
     inferred=_inferred_profile(scope, intent, profile)
     if not catalog:
         note_payload=_notes_payload(inferred,generation_mode)
-        notes=run_preparation_task(paths,pid,op,'notes:'+event['request_id'],note_payload,StudyNotes,
+        notes=draft.notes(inferred) if draft else run_preparation_task(paths,pid,op,'notes:'+event['request_id'],note_payload,StudyNotes,
             lambda model,budget:generate_notes(model,budget,note_payload,generation_mode=generation_mode),llm=llm)
         with V3Repository(paths) as repo:
             MaterialService(repo).import_text(pid,content=notes.content,title=('AI整理 · '+inferred.topic)[:256],
@@ -324,4 +411,4 @@ def prepare(paths,pid,event,*,llm,generation_mode='legacy'):
             (encode(inferred),sha256(encode(inferred).encode()).hexdigest(),pid))
         repo.conn.execute('UPDATE guided_projects SET applied_request_id=?,basis=?,message=? WHERE project_id=?',
             (event['request_id'],'provided_material' if catalog else 'ai_generated',scope.explanation,pid))
-    return True
+    return draft or True

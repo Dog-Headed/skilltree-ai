@@ -2,7 +2,7 @@ const {chromium}=require('playwright');
 const assert=require('node:assert/strict'),fs=require('node:fs/promises'),{randomUUID}=require('node:crypto');
 (async()=>{
  const [baseURL,size,evidence]=process.argv.slice(2),width=Number(size);
- const browser=await chromium.launch({headless:true,channel:'msedge'});
+ const browser=await chromium.launch({headless:true,...(process.env.SKILLTREE_TEST_CHROMIUM?{executablePath:process.env.SKILLTREE_TEST_CHROMIUM}:{channel:'msedge'})});
  try {
   const context=await browser.newContext({baseURL,viewport:{width,height:960}}),page=await context.newPage();
   page.setDefaultTimeout(12000);const errors=[];page.on('pageerror',e=>errors.push(e.message));

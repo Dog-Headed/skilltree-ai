@@ -95,3 +95,17 @@ ol.flow-steps{list-style:none;padding:0;margin:0 0 26px}.flow-step.done{color:va
 
 /* Visitors: a quiet invitation to register, never a gate. */
 .guest-note{display:flex;flex-direction:column;gap:6px;padding:12px 14px;margin-bottom:12px;border:1px solid var(--line);border-radius:6px;background:var(--bg);font-size:12px;line-height:1.6;color:var(--muted)}.guest-note strong{color:var(--text);font-size:13px}.guest-note .btn{align-self:flex-start;min-height:34px;padding:4px 10px;font-size:12px;text-decoration:none}.account-link{text-decoration:none;white-space:nowrap}
+
+.garden-home #create-card>h2{display:none}.garden-home .garden-hero .form-grid>.field:first-child>label{font-size:18px}
+#live-generation,.lesson-body,.question{scroll-margin-top:128px}
+body #busy-notice:not([hidden]){position:fixed;inset:auto 50% max(18px,env(safe-area-inset-bottom)) auto;transform:translateX(50%);margin:0;width:max-content;max-width:calc(100vw - 28px);z-index:40;pointer-events:none;box-shadow:0 6px 22px #10271822}
+@media(max-width:780px){
+ .garden-home .page-heading .eyebrow{display:none}.garden-home>.page-heading h1{font-size:clamp(23px,7vw,30px);line-height:1.25}
+ .garden-home>.page-heading{padding:0 0 12px;margin-bottom:14px}.garden-home>.page-heading p{margin:10px 0 0;line-height:1.65}
+ .garden-home .garden-hero .actions .primary{width:100%}.garden-home .garden-hero .form-grid{gap:12px}
+ body[data-screen=garden] .course-compass{display:none}.top-tools .btn[href="/"]{display:none}#create-form textarea[name=prior]{min-height:56px}
+ .result-layout>div:last-child{display:flex;flex-direction:column}.result-layout>div:last-child>.actions{order:-1;margin:0 0 16px}
+ .result-view>.garden-heading{margin-bottom:16px}.result-layout .result-plant{order:1;width:100%}.result-layout .result-card{padding:18px}.choice-keys{display:none}
+}
+@media(prefers-reduced-motion:no-preference){.lesson-body,.result-view .result-layout,.question:first-child{animation:reveal-content .15s ease-out}@keyframes reveal-content{from{opacity:.86;transform:translateY(3px)}to{opacity:1;transform:none}}}
+@media(prefers-reduced-motion:reduce){.result-view *, .study-desk *, .garden-home *{animation:none!important;transition:none!important}}

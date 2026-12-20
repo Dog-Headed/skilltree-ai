@@ -366,9 +366,10 @@ class PreparationService:
             pid=state['project_id']
             provider=getattr(self,'llm',None)
             with V3Repository(self.paths) as repo:guided=bool(onboarding.metadata(repo,pid))
-            if guided and not onboarding.prepare(self.paths,pid,state['preparation_event'],
+            prepared = not guided or onboarding.prepare(self.paths,pid,state['preparation_event'],
                     llm=provider if provider is not None else planner.get_llm,
-                    generation_mode=self.preparation_generation_mode):return {}
+                    generation_mode=self.preparation_generation_mode,selection=self.quiz_generation_mode=='selection-v1')
+            if not prepared:return {}
             with V3Repository(self.paths) as repo:
                 p=repo.get_project(pid);profile=LearningProfile.model_validate(p['profile'])
                 if p['profile_confirmation_hash']!=profile_hash(profile):raise ConflictError('Profile not confirmed')
@@ -388,7 +389,10 @@ class PreparationService:
             material_catalog=catalog
             provider=getattr(self,'llm',None)
             model=None if guided else _ReservedModel(provider if provider is not None else planner.get_llm(),self.paths,pid,operation_id,feedback)
-            if guided:
+            from .joint_route import JointRoute
+            if isinstance(prepared,JointRoute):
+                proposal=prepared.bind(pid,revision,profile,catalog)
+            elif guided:
                 from langchain_core.messages import HumanMessage
                 # Adjustment remains untrusted preference; use the same durable
                 # HTTP budget/cache as scope and generated notes.

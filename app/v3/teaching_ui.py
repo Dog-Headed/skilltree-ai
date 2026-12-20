@@ -44,16 +44,25 @@ class Practice(ContractModel):
     explanation: Body
 
 
+class Multiple(Practice):
+    kind: Literal["multiple"]
+    correct: list[int] = Field(min_length=2, max_length=2)
+
+
+class Fill(Practice):
+    kind: Literal["fill"]
+
+
 class Ess(ContractModel):
     kind: Literal["ess"]
     title: Title
     instruction: Body
 
 
-_CARD = TypeAdapter(Annotated[Steps | Compare | Practice | Ess, Field(discriminator="kind")])
+_CARD = TypeAdapter(Annotated[Steps | Compare | Practice | Multiple | Fill | Ess, Field(discriminator="kind")])
 _ROOT = "lesson"
 _COMPONENTS = {"steps": "LessonSteps", "compare": "LessonCompare",
-               "practice": "LessonPractice", "ess": "EssLab"}
+               "practice": "LessonPractice", "multiple": "LessonMultiple", "fill": "LessonFill", "ess": "EssLab"}
 
 
 def can_use_ess(node):
@@ -80,6 +89,8 @@ def teaching_rules(allow_ess, *, opening=False):
         "卡片形状（只填所选种类的字段）：steps 为 {kind:'steps',title,items:[{title,body},...]}，2至4步；"
         "compare 同形状，2至3种可对照的情形；"
         "practice 为 {kind:'practice',title,question,options:[3条不同选项],correct:从0数的答案位置,explanation}，"
+        "多选用 multiple，格式同 practice 但 correct 为两个不同的正确位置列表。选词填空用 fill，格式同 practice 且题干只含一个 ___。"
+        "学员提交随堂作答时，针对其选择给出简短反馈和原因，不重复出同一道题。"
         "仅限教学自检，与正式小测无关，用资料支持的新例子，不复用正文答案。"
     )
     if allow_ess:
@@ -113,7 +124,11 @@ def compile_teaching_ui(raw, *, allow_ess=False, text_allowed=lambda _: True):
             continue
         if card.kind in seen or card.kind == "ess" and not allow_ess:
             continue
-        if card.kind == "practice" and len(set(card.options)) != len(card.options):
+        if isinstance(card, Multiple) and (len(set(card.correct)) != 2 or not set(card.correct) <= {0, 1, 2}):
+            continue
+        if isinstance(card, Fill) and card.question.count("___") != 1:
+            continue
+        if isinstance(card, Practice) and len(set(card.options)) != len(card.options):
             continue
         props = card.model_dump(exclude={"kind"})
         prose = list(_strings(props))

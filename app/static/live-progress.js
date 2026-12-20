@@ -6,7 +6,7 @@
     grade:'正在核对作答与评分…',diagnosis:'正在判断下一步学习安排…',review:'正在核对题目与反馈…',checking:'正在整理生成内容…'};
   let active=null;
   function clear() { active?.stop(); active=null; }
-  function watch(jobId,{onProgress}={}) {
+  function watch(jobId,{onProgress,onDone}={}) {
     clear();
     const source=typeof EventSource==='function'?new EventSource('/jobs/'+encodeURIComponent(jobId)+'/events'):null;
     let errors=0,stopped=false,label='';
@@ -19,7 +19,7 @@
       const busy=document.getElementById('busy-text');if(busy)busy.textContent=label;
       onProgress?.(value);errors=0;
     });
-    source?.addEventListener('done',()=>handle.stop());
+    source?.addEventListener('done',()=>{handle.stop();onDone?.();});
     source?.addEventListener('closed',()=>{handle.stop(); onProgress?.(null);});
     if(source)source.onerror=()=>{if(++errors>=3)handle.stop();};
     return handle;

@@ -26,6 +26,12 @@ from .config import SERVER_LIMITS
 from .tutor_feedback import build_tutor_feedback
 
 
+class PracticeAnswer(ContractModel):
+    turn_id: str = Field(min_length=1,max_length=256)
+    kind: str = Field(pattern='^(practice|multiple|fill)$')
+    picks: list[int] = Field(min_length=1,max_length=2)
+
+
 class LearningInput(ContractModel):
     request_id: str = Field(min_length=1, max_length=128)
     pending_input_id: Identity
@@ -34,11 +40,14 @@ class LearningInput(ContractModel):
     assessment_id: Identity | None = None
     question: str | None = Field(default=None, min_length=1, max_length=4000)
     answers: dict[str, str | list[str]] | None = None
+    practice_answer: PracticeAnswer | None = None
     annotation: str | None = Field(default=None, min_length=1, max_length=4000)
 
     @model_validator(mode='after')
     def validate_payload(self):
         object.__setattr__(self,'request_id',request_key(self.request_id))
+        if self.practice_answer and self.action!='ask':
+            raise ValueError('Practice answers belong to a Tutor turn')
         if (self.action == 'ask') != (self.question is not None): raise ValueError('Question payload mismatch')
         if (self.action == 'submit_answer') != (self.answers is not None): raise ValueError('Answer payload mismatch')
         if (self.action == 'annotate_dispute') != (self.annotation is not None): raise ValueError('Annotation payload mismatch')
@@ -109,6 +118,8 @@ class LearningService:
                      'error':['retry','return_to_teaching','rest'],
                      'budget_exhausted':['continue_with_new_budget','rest']}.get(stage,[])
             if stage=='learning' and s['mode']=='review': actions.append('return_to_current')
+            if stage=='learning' and not s['last_tutor_json'] and (s['tutor_request_id'] or '').startswith('after_'):
+                actions=['open_lesson','rest']
             if stage=='paused':
                 actions=['rest']
                 if s['pause_reason']=='round_limit' and rounds and not rounds['extension_used']: actions.append('retry_3')
@@ -234,12 +245,16 @@ class LearningService:
                 if prior[0]!=fingerprint(event): raise ConflictError('Learning command changed')
                 return self.read(pid)
             view=self.read(pid);self._validate_input(view,event)
+            if event.get('practice_answer'):
+                repo.validate_practice(pid,view.get('review_node_id') or view['current_node_id'],event['practice_answer'])
             if event['action'] in ('retry','continue_with_new_budget'): raise ValueError('Use retry endpoint')
             if event['action'] in ('submit_answer','annotate_dispute','replace_assessment') and event.get('assessment_id')!=view['assessment_id']:
                 raise ConflictError('Assessment identity changed')
             if event['action']=='submit_answer':
                 row=repo.get_assessment(pid,event['assessment_id']);quiz=AssessmentQuiz.model_validate(json.loads(row['quiz_json']))
                 if set(event['answers'])!={q.question_id for q in quiz.questions}: raise ValueError('Answer every question exactly once')
+                from .quiz_content import resolve_selections
+                resolve_selections(quiz,event['answers'])
             self._operation(repo,pid,event)
             self._journal(repo,pid,event,'resume')
             try:
@@ -353,12 +368,22 @@ class LearningService:
 
         def handle(state):
             pid=state['project_id'];e=state['learning_event'];a=e['action']
-            routes={'ask':'teach','start_quiz':'prepare_assessment','submit_answer':'grade',
+            routes={'open_lesson':'teach','ask':'teach','start_quiz':'prepare_assessment','submit_answer':'grade',
                     'return_to_current':'teach','return_to_teaching':'teach','replace_assessment':'prepare_assessment',
                     'retry_3':'extend_rounds','annotate_dispute':'prepare_wait','view_feedback':'prepare_wait'}
             with LearningRepository(self.paths) as repo:
                 with repo.transaction():
                     prior=repo.conn.execute('SELECT fingerprint FROM learning_commands WHERE project_id=? AND request_id=?',(pid,e['request_id'])).fetchone()
+                    if a in ('return_to_teaching','return_to_current'):
+                        session=repo.session(pid)
+                        cached=repo.conn.execute(
+                            'SELECT reply_json FROM tutor_turns WHERE project_id=? AND node_id=? ORDER BY rowid DESC LIMIT 1',
+                            (pid,session['current_node_id'])).fetchone()
+                        if cached and not e['pending_input_id'].startswith('error_') and (
+                                repo.get_project(pid)['lifecycle']=='quiz' or a=='return_to_current' or
+                                (prior and session['tutor_request_id']!=e['request_id'])) and (
+                                self.quiz_generation_mode=='selection-v1' or session['mode'] not in ('review','remediate')):
+                            routes[a]='prepare_wait'
                     if prior:
                         if prior[0]!=fingerprint(e): raise ConflictError('Learning request changed')
                         return {'next_step':routes[a]}
@@ -366,13 +391,22 @@ class LearningService:
                     old=repo.get_assessment(pid,s['current_assessment_id']) if s['current_assessment_id'] else None
                     unfinished=old and (old['status'] in ('needs_review','invalid_item','submitted') or
                         (old['status']=='graded' and not repo.conn.execute('SELECT 1 FROM learning_transitions WHERE project_id=? AND assessment_id=?',(pid,old['id'])).fetchone()))
-                    if a=='submit_answer': repo.save_answers_in_transaction(pid,e['assessment_id'],e['answers'])
+                    if a=='submit_answer':
+                        from .quiz_content import resolve_selections
+                        quiz=AssessmentQuiz.model_validate_json(old['quiz_json'])
+                        repo.save_answers_in_transaction(pid,e['assessment_id'],resolve_selections(quiz,e['answers']))
                     elif a=='annotate_dispute': repo.conn.execute('INSERT INTO assessment_annotations VALUES (?,?,?,?,?)',(pid,e['assessment_id'],e['request_id'],e['annotation'],now()))
                     elif a=='replace_assessment' or (a=='start_quiz' and unfinished):
                         rounds=repo.rounds(pid,s['current_node_id']);policy=EvaluationPolicy.model_validate(p['policy'])
                         if rounds['replacements']>=policy.max_replacements: raise ConflictError('Replacement limit reached')
                         repo.conn.execute('UPDATE node_runtime SET replacements=replacements+1 WHERE project_id=? AND node_id=?',(pid,s['current_node_id']))
                         repo.change_session(pid,next_previous_assessment_id=s['current_assessment_id'])
+                    elif a in ('return_to_teaching','return_to_current') and routes[a]=='prepare_wait':
+                        mode='exploration' if p['profile']['learning_mode']=='exploration' else (
+                            'remediate' if s['mode'] in ('remediate','review') else 'normal')
+                        repo.change_session(pid,last_tutor_json=cached[0],question=None,mode=mode,
+                                            review_node_id=None,pause_reason=None)
+                        repo.mark(pid,'exploring' if mode=='exploration' else 'learning')
                     elif a in ('ask','return_to_teaching','return_to_current'):
                         repo.change_session(pid,question=e.get('question'),tutor_request_id=e['request_id'],
                                             mode='exploration' if p['profile']['learning_mode']=='exploration' else
@@ -433,8 +467,12 @@ class LearningService:
                     policy=EvaluationPolicy.model_validate(p['policy']);contexts=self._contexts(repo,pid,node,'grading')
             if status is None:
                 data={'quiz':quiz.model_dump(),'answers':answers,'policy':policy.model_dump()}
-                result=self._task(pid,'grade:'+row['id'],data,EvaluationResult,
-                    lambda model,budget:assessment.evaluate_quiz(quiz=quiz,answers=answers,policy=policy,node=node,contexts=contexts,llm=model,budget=budget))
+                def evaluate(model,budget):
+                    return assessment.evaluate_quiz(quiz=quiz,answers=answers,policy=policy,node=node,contexts=contexts,llm=model,budget=budget)
+                if self.quiz_generation_mode=='selection-v1' and all(q.question_type!='text' for q in quiz.questions):
+                    result=evaluate(None,None)
+                else:
+                    result=self._task(pid,'grade:'+row['id'],data,EvaluationResult,evaluate)
                 with LearningRepository(self.paths) as repo: repo.save_evaluation(pid,result)
                 status=result.grading_status
             if status!='graded':
@@ -447,16 +485,24 @@ class LearningService:
                 p=repo.get_project(pid);s=repo.session(pid);row=repo.get_assessment(pid,s['current_assessment_id']);node=repo.node(pid)
                 if row['diagnosis_json']: return {}
                 quiz=AssessmentQuiz.model_validate(json.loads(row['quiz_json']));result=EvaluationResult.model_validate(json.loads(row['evaluation_json']))
-                policy=EvaluationPolicy.model_validate(p['policy']);history=repo.history(pid,node,exclude_assessment_id=row['id']);done=repo.completed(pid)
-            data={'quiz':quiz.model_dump(),'evaluation':result.model_dump(),'history':history,'completed':done}
-            decision=self._task(pid,'diagnosis:'+row['id'],data,diagnosis.DiagnosisDecision,
-                lambda model,budget:diagnosis.diagnose(quiz=quiz,evaluation=result,node=node,policy=policy,history=history,completed_node_ids=done,llm=model,budget=budget))
+                policy=EvaluationPolicy.model_validate(p['policy'])
+                done=repo.completed(pid)
+            decision=None
+            if self.quiz_generation_mode=='selection-v1':
+                decision=diagnosis.rule_diagnosis(quiz,result,node,policy,done,
+                    LearningProfile.model_validate(p['profile']),json.loads(row['answers_json']))
+            if decision is None:
+                with LearningRepository(self.paths) as repo:
+                    history=repo.history(pid,node,exclude_assessment_id=row['id'])
+                data={'quiz':quiz.model_dump(),'evaluation':result.model_dump(),'history':history,'completed':done}
+                decision=self._task(pid,'diagnosis:'+row['id'],data,diagnosis.DiagnosisDecision,
+                    lambda model,budget:diagnosis.diagnose(quiz=quiz,evaluation=result,node=node,policy=policy,history=history,completed_node_ids=done,llm=model,budget=budget))
             with LearningRepository(self.paths) as repo: repo.save_diagnosis(pid,row['id'],decision)
             return {}
 
         def advance(state):
             pid=state['project_id']
-            with LearningRepository(self.paths) as repo: result=repo.apply_transition(pid,state['assessment_id'])
+            with LearningRepository(self.paths) as repo: result=repo.apply_transition(pid,state['assessment_id'],defer_teaching=self.quiz_generation_mode=='selection-v1')
             return {'next_step':'prepare_wait' if result['next_step']=='wait' else result['next_step']}
 
         def extend_rounds(state):

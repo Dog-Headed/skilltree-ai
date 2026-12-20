@@ -396,11 +396,17 @@ def _content_quiz(payload, original_schema):
     projection = Projection()
     wire = projection.data(payload)
     wire.pop('supported_numeric_units', None)
-    wire['unit_choices'] = {str(i): value for i, value in enumerate(units)}
-    return Binding(schema, wire, assemble, projection,
-        '只生成给定q1等槽位的内容。numeric_rules只输出expected与整数unit_index，禁止输出unit字符串。'
+    if numeric:
+        wire['unit_choices'] = {str(i): value for i, value in enumerate(units)}
+    else:
+        wire.pop('numeric_tolerance_ceiling',None)
+    unit_instruction=(
+        'numeric_rules只输出expected与整数unit_index，禁止输出unit字符串。'
         'unit_index从unit_choices中按含义选择，0表示无机器单位（只接受数值）。'
         '资料中的单位若不在选项内，应在题干说明原单位并明确只填写数值，选择0；不要声称系统支持额外单位换算。'
+    ) if numeric else ''
+    return Binding(schema, wire, assemble, projection,
+        '只生成给定q1等槽位的内容。'+unit_instruction+
         '不能改变已提供的题型、目标、评分项或来源范围；所有固定编号和单位字符串由程序回填。'
         'previous_question_prompts是禁止复用的历史题，数组下标从0开始。输出前逐槽位比对历史及本卷其他题。'
         '重测须改变实际考查任务或实例，优先用资料中未使用的例子，或用资料支持的规则设计新的假设练习数据；'

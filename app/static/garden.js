@@ -10,7 +10,7 @@ window.SkillTreeGarden = function (ctx) {
   let routing = false;
   let lessonRenderer, lessonAsset;
   const paints = new WeakMap();
-  function paintAids(host, payload) {
+  function paintAids(host, payload, turn) {
     const spec=payload?.version==='lesson-ui-1' ? payload.spec : null;
     const key=JSON.stringify(spec || null);
     if (paints.get(host)===key) return;
@@ -20,17 +20,28 @@ window.SkillTreeGarden = function (ctx) {
       if (!host.isConnected) return;
       try {
         lessonRenderer=await (lessonAsset ||= import('/assets/lesson-widgets.js'));
-        if (host.isConnected && paints.get(host)===key) host.hidden=!lessonRenderer.mount(host,spec);
+        if (host.isConnected && paints.get(host)===key) host.hidden=!lessonRenderer.mount(host,spec,{
+          readOnly:!turn?.turn_id||!allowed('ask')||Boolean(state.liveLesson),
+          previous:kind=>turn?.practice_answers?.[kind],
+          submit:(kind,props,picks)=>{
+            if(!turn?.turn_id||!host.isConnected||!allowed('ask')||state.busy||state.liveLesson||turn.practice_answers?.[kind])return false;
+            const option=i=>String.fromCharCode(65+i)+'．'+props.options[i];
+            const options=props.options.map((_,i)=>option(i)).join(' / '), answer=picks.map(option).join('、');
+            const question='【随堂作答 · '+props.title+'】'+props.question+'\n'+options+'\n我的选择：'+answer+'\n请结合刚才的讲解反馈。';
+            command('ask',{question,practice_answer:{turn_id:turn.turn_id,kind,picks}});
+            return true;
+          }
+        });
       } catch {
         // The original lesson and citations are always present. Asset failures are non-fatal.
         lessonAsset=null;
       }
     });
   }
-  function teachingAids(payload) {
+  function teachingAids(payload,turn) {
     if (payload?.version!=='lesson-ui-1' || !payload.spec) return null;
     const host=el('div',{class:'tutor-aids-host',hidden:true});
-    paintAids(host,payload);
+    paintAids(host,payload,turn);
     return host;
   }
   function clearTeachingAids() { lessonRenderer?.unmountAll(); }
@@ -263,10 +274,10 @@ window.SkillTreeGarden = function (ctx) {
     if (location.hash !== hash) history.replaceState(null,'',hash);
   }
   // The compass offers exactly one next step; everything else stays in the page.
-  const nextSteps = [['retry','重试这一步'],['confirm_profile','让 AI 规划路线'],['confirm_plan','确认路线'],['replan','重新规划路线'],
+  const nextSteps = [['open_lesson','开始本节讲解'],['retry','重试这一步'],['confirm_profile','让 AI 规划路线'],['confirm_plan','确认路线'],['replan','重新规划路线'],
     ['begin','开始第一课'],['begin_learning','开始第一课'],['start_quiz','开始小测'],['submit_answer','完成小测'],
     ['return_to_current','回到当前小节'],['return_to_teaching','继续学习'],['continue_with_new_budget','追加额度继续']];
-  const directSteps = new Set(['confirm_profile','replan','begin','begin_learning','start_quiz','return_to_current','return_to_teaching']);
+  const directSteps = new Set(['open_lesson','confirm_profile','replan','begin','begin_learning','start_quiz','return_to_current','return_to_teaching']);
   function compassAction(view) {
     const slot = document.getElementById('compass-action');
     slot.replaceChildren();
@@ -351,7 +362,7 @@ window.SkillTreeGarden = function (ctx) {
   }
   function home() {
     const leaves=state.projects.reduce((sum,p)=>sum+list(p.completed_node_ids).length,0);
-    const heading=el('div',{class:'page-heading'},el('div',{},el('div',{class:'eyebrow',text:'SKILLTREE · A GARDEN OF KNOWLEDGE'}),el('h1',{text:'我的花园'}),el('p',{text:state.projects.length?`你在这里养着 ${state.projects.length} 棵树，已经长出 ${leaves} 片叶子。今天想照料哪一棵，或者种下新的？`:'把好奇种下，让知识慢慢生长。你想种下第一棵什么树？'})));
+    const heading=el('div',{class:'page-heading'},el('div',{},el('div',{class:'eyebrow',text:'SKILLTREE · A GARDEN OF KNOWLEDGE'}),el('h1',{text:state.projects.length?'我的花园':'想学什么，就从这里开始'}),el('p',{text:state.projects.length?`你在这里养着 ${state.projects.length} 棵树，已经长出 ${leaves} 片叶子。今天想照料哪一棵，或者种下新的？`:'写下想学的事，AI 会按你的基础规划技能树。逐节讲练，测过就解锁，卡住就补基础。'})));
     // Planting comes first; the example presets sit right under the goal box.
     const create=ctx.createCard();create.classList.add('garden-hero');
     const presets=ctx.presetRow();
@@ -412,19 +423,23 @@ window.SkillTreeGarden = function (ctx) {
     const pending=state.liveLesson?.projectId===view.project_id?state.liveLesson:null;
     const tutorText=typeof view.tutor==='string'?view.tutor:view.tutor?.text;
     const lessonText=opening?.text||(!asked.length?tutorText:null);
+    if(!pending&&allowed('open_lesson')){
+      card.append(el('p',{text:'进度已保存。准备好后，开始这一节。'}),button('开始本节讲解',()=>command('open_lesson'),'primary','open_lesson'));
+      return card;
+    }
     if(pending?.kind==='opening')card.append(pendingReply('opening'));
     else if(lessonText)card.append(el('div',{class:'lesson-body'},
-      markdown(lessonText),teachingAids(opening?opening.teaching_ui:view.tutor?.teaching_ui),
+      markdown(lessonText),teachingAids(opening?opening.teaching_ui:view.tutor?.teaching_ui,opening),
       citationButtons(opening?opening.citations:view.tutor?.citations,view)));
     else if(!asked.length)card.append(el('p',{class:'muted',text:'讲解还没有准备好，可以点“刷新状态”看看。'}));
-    if(asked.length || pending?.kind==='ask'){
+    if(pending?.kind!=='opening' && (asked.length || pending?.kind==='ask')){
       const thread=el('section',{class:'dialogue','aria-label':'追问记录'},el('h3',{text:'你的追问'}));
-      for(const t of asked)thread.append(el('div',{class:'bubble me'},el('span',{class:'who',text:'我'}),el('p',{text:t.question})),el('div',{class:'bubble tutor'},el('span',{class:'who',text:'讲解'}),markdown(t.text),teachingAids(t.teaching_ui),citationButtons(t.citations,view)));
+      for(const t of asked)thread.append(el('div',{class:'bubble me'},el('span',{class:'who',text:'我'}),el('p',{text:t.question})),el('div',{class:'bubble tutor'},el('span',{class:'who',text:'讲解'}),markdown(t.text),teachingAids(t.teaching_ui,t),citationButtons(t.citations,view)));
       if(pending?.kind==='ask')thread.append(el('div',{class:'bubble me'},el('span',{class:'who',text:'我'}),el('p',{text:pending.question})),pendingReply('ask'));
       card.append(thread);
     }
     if(allowed('ask')){
-      const key='question-'+view.project_id,q=el('textarea',{name:'question',required:true,maxlength:4000,rows:2,placeholder:'哪里还不清楚？也可以举一个你自己的例子。','aria-label':'向 AI 追问'});
+      const key='question-'+view.project_id+'-'+(view.review_node_id||view.current_node_id),q=el('textarea',{name:'question',required:true,maxlength:4000,rows:2,placeholder:'哪里还不清楚？也可以举一个你自己的例子。','aria-label':'向 AI 追问'});
       q.value=pending?.kind==='ask'?'':storage.read(key,'');q.addEventListener('input',()=>storage.write(key,q.value));
       const form=el('form',{class:'composer'},q,el('button',{type:'submit',class:'btn',text:actionLabels.ask,disabled:state.busy}));
       form.addEventListener('submit',async event=>{event.preventDefault();if(!state.busy&&form.reportValidity())await command('ask',{question:q.value.trim()},{busyText:'正在想怎么讲清楚…',after:()=>storage.remove(key)});});
@@ -483,9 +498,9 @@ window.SkillTreeGarden = function (ctx) {
     }
     if(reliable&&f.max_score>0)card.append(el('p',{class:'score-line',text:`本次得分 ${f.total_score} / ${f.max_score} · 只反映这一次作答，不等于掌握程度`}));
     const questions=list(f.question_scores||f.question_results);
-    if(questions.length){const detail=el('details',{class:'section-details',open:!passed},el('summary',{text:'逐题点评'}));questions.forEach((q,i)=>detail.append(el('div',{class:'feedback-row'},el('div',{class:'feedback-title'},el('span',{text:`第 ${i+1} 题`}),el('small',{text:`${q.score} / ${q.max_score}`})),q.feedback?el('p',{text:q.feedback}):null)));card.append(detail);}
+    if(questions.length){const detail=el('details',{class:'section-details',open:!passed},el('summary',{text:'逐题点评'}));questions.forEach((q,i)=>detail.append(el('div',{class:'feedback-row'},el('div',{class:'feedback-title'},el('span',{text:`第 ${i+1} 题`}),el('small',{text:`${q.score} / ${q.max_score}`})),q.prompt?markdown(q.prompt):null,q.choices?.length?el('p',{text:'你的选择：'+q.choices.join('、')}):null,q.feedback?el('p',{text:q.feedback}):null)));card.append(detail);}
     if(list(g.reasons).length)card.append(el('details',{class:'section-details'},el('summary',{text:'为什么这样安排'}),el('ul',{class:'reason-list'},list(g.reasons).map(r=>el('li',{text:r})))));
-    const go=button(view.page_state==='completed'?'查看学习小结':!reliable?'查看重新测验选项':view.mode==='review'?'回顾前置知识':view.mode==='remediate'?'开始针对性补弱':'继续学习',()=>navigate('learn'),'primary');
+    const go=button(view.page_state==='completed'?'查看学习小结':!reliable?'查看重新测验选项':view.mode==='review'?'回顾前置知识':view.mode==='remediate'?'开始针对性补弱':'继续学习',()=>allowed('open_lesson')?command('open_lesson'):navigate('learn'),'primary');
     return el('div',{class:'result-view'+(passed?' passed':'')},el('header',{class:'garden-heading'},el('div',{class:'eyebrow',text:'一次小测，一点生长'}),el('h1',{text:title}),el('p',{text:subtitle})),el('div',{class:'result-layout'},el('div',{class:'result-plant'},graph(view,{interactive:false})),el('div',{},card,el('div',{class:'actions'},go,button('回到生长图谱',()=>navigate('tree'))))));
   }
   function prepare(view) {

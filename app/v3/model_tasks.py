@@ -71,7 +71,9 @@ class DurableBudget(ModelCallBudget):
                     repo.conn.execute('UPDATE model_tasks SET '+field+'=?,status=\'pending\' WHERE project_id=? AND task_key=?',(value,self._pid,self._key))
                     if field=='output_repairs':
                         error=sys.exception()
-                        repair=_repair_json(error,self._last_output)
+                        repair=(encode(getattr(error,'route_issue',{'error':'invalid_route'}))
+                                if self._key.startswith('route:') else
+                                _repair_json(error,self._last_output))
                         repo.conn.execute('UPDATE model_tasks SET repair_json=? WHERE project_id=? AND task_key=?',(repair,self._pid,self._key))
         if exhausted:raise BudgetExhaustedError('Operation budget exhausted; explicit continuation required')
         object.__setattr__(self,name,value)

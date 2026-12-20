@@ -182,6 +182,7 @@ class EvaluationGateway:
                 raise AdmissionError('restarting', '服务正在更新，请稍后重试；本次未扣额度。', 503)
             if slow:
                 job_id = await asyncio.to_thread(self.jobs.admit, user, project, method, path, payload)
+                self.runner.wake.set()
                 job = await asyncio.to_thread(self.jobs.public, job_id, user)
                 return await self.reply(send, 202, {'job': job}, [(b'location', ('/jobs/' + job_id).encode())])
             if self.active_writes >= 8:

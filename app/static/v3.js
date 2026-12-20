@@ -26,7 +26,7 @@
   const labels = { profile_review: '确认学习档案', materials_required: '准备学习资料', plan_review: '确认学习计划',
     learning: '正在学习', quiz: '等待作答', assessment_review: '需要复核', budget_exhausted: '额度暂时用完',
     exploring: '探索学习', paused: '已暂停', completed: '学习已完成', error: '需要恢复', running: '正在处理', legacy_readonly: 'V2 只读历史' };
-  const actionLabels = { confirm_profile: '确认档案与范围', update_profile: '修改档案', import_material: '导入资料', adjust_scope: '调整学习范围',
+  const actionLabels = { open_lesson: "开始本节讲解", confirm_profile: '确认档案与范围', update_profile: '修改档案', import_material: '导入资料', adjust_scope: '调整学习范围',
     choose_exploration: '明确进入探索模式', replan: '重新规划', confirm_plan: '确认这条路线', adjust_plan: '调整计划', begin: '开始学习', begin_learning: '开始学习',
     ask: '发送问题', start_quiz: '我准备好了，开始小测', return_to_current: '返回当前节点', submit_answer: '提交这次小测',
     view_feedback: '查看评价反馈', annotate_dispute: '补充说明', replace_assessment: '申请换题', rest: '休息，保留当前进度', retry_3: '再给 3 次闯关机会',
@@ -127,8 +127,11 @@
     watch.timer = setTimeout(poll, 1500);
   }
   function asProjects(data) { return list(Array.isArray(data) ? data : data?.projects); }
+  let listSequence=0;
   async function refreshList() {
+    const sequence=++listSequence;
     const legacy = isLegacy(); const data = asProjects(await get(legacy ? '/legacy/projects' : '/projects'));
+    if (sequence!==listSequence) return data;
     if (legacy) state.legacyProjects = data; else state.projects = data;
     renderList(); return data;
   }
@@ -249,7 +252,7 @@
     const goal = textArea('goal', p.goal || '', { required: true, maxlength: 4000, rows: 3, placeholder: '例如：我想从零学习 Python，能自己写一个记账小工具。' });
     const priorValue = typeof p.prior_knowledge === 'string' ? p.prior_knowledge : list(p.prior_knowledge?.self_reported).join('\n');
     const prior = textArea('prior', priorValue, { maxlength: 4000, rows: 2, placeholder: '可以写“零基础”“不确定”，或简单说说已经会什么。' });
-    const grid = el('div', { class: 'form-grid' }, field('你想学会什么？', goal, '日语、Python、心理学……写下想长期探索的方向，或一个具体目标。', true), field('已有基础', prior, '可不填；让这棵树从适合你的地方开始。', true));
+    const grid = el('div', { class: 'form-grid' }, field('学习目标', goal, '可以是一个主题，也可以是具体目标。', true), field('已有基础', prior, '可不填。下一步可上传资料，也可以让 AI 整理讲义。', true));
     window.SkillTreeControls?.seedMeter(goal);
     form.append(grid, el('p', { class: 'muted-line', text: '创建后可直接让 AI 准备，也可以先上传讲义或内部学习文件。没有资料时整理通用知识；具体公司制度以实际文件为准。' }));
     if (pack) form.append(el('p', { class: 'welcome-note', text: '已填入示例目标，可继续编辑。示例资料可在创建后按需导入。' }));
@@ -594,16 +597,16 @@
     const quiz = view.quiz; if (!quiz) return el('section', { class: 'card' }, el('h2', { text: '正在准备试卷' }), el('p', { class: 'muted', text: '请查看当前状态和可用恢复操作。' }));
     const form = el('form', { id: 'quiz-form' }); const key = 'answers-' + view.project_id + '-' + quiz.assessment_id; const saved = storage.read(key, {});
     const card = el('section', { class: 'card card-accent' }, el('div', { class: 'card-header' }, el('h2', { text: '这一节的小测' }), chip(list(quiz.questions).length + ' 道题', 'cyan')),
-      el('p', { class: 'muted-line', text: '请独立作答。数值题写数值和单位，解题思路写在文字题里。' }));
+      el('p', { class: 'muted-line', text: list(quiz.questions).every(q=>q.options?.length)?'每题从备选项中作答，多选题需要选出全部正确项。':'请独立作答，按题目要求填写。' }));
     const answers = {};
     list(quiz.questions).forEach((q, index) => {
       const type = q.question_type || q.type; const fieldset = el('fieldset', { class: 'question', id: 'question-' + index }, el('legend', { text: `第 ${index + 1} 题` }),
-        el('div', { class: 'question-type' }, el('span', { text: ({ single_choice: '单选题', multiple_choice: '多选题 · 全对得分', numeric_scalar: '数值题', text: '文字 / 步骤题' })[type] || '文字题' }), el('span', { text: q.max_score + ' 分' })), markdown(q.prompt));
+        el('div', { class: 'question-type' }, el('span', { text: ({ single_choice: '单选题', fill_choice:'选词填空 · 选一项', multiple_choice: '多选题 · 全对得分', numeric_scalar: '数值题', text: '文字 / 步骤题' })[type] || '文字题' }), el('span', { text: q.max_score + ' 分' })), markdown(q.prompt));
       const controls = [];
-      if (type === 'single_choice' || type === 'multiple_choice') {
+      if (['single_choice','fill_choice'].includes(type) || type === 'multiple_choice') {
         for (const option of list(q.options)) {
           const checked = type === 'multiple_choice' ? list(saved[q.question_id]).includes(option.option_id) : saved[q.question_id] === option.option_id;
-          const choice = input(q.question_id, option.option_id, { type: type === 'multiple_choice' ? 'checkbox' : 'radio', checked, required: type === 'single_choice', disabled: !allowed('submit_answer'), 'aria-label': option.text });
+          const choice = input(q.question_id, option.option_id, { type: type === 'multiple_choice' ? 'checkbox' : 'radio', checked, required: ['single_choice','fill_choice'].includes(type), disabled: !allowed('submit_answer'), 'aria-label': option.text });
           controls.push(choice); fieldset.append(el('label', { class: 'answer-choice' }, choice, markdown(option.text)));
         }
       } else {
@@ -612,7 +615,7 @@
         controls.push(answer); fieldset.append(el('label', { class: 'answer-label', for: answer.id = 'answer-' + index, text: type === 'numeric_scalar' ? '你的数值答案' : '你的答案与步骤' }), answer);
         if (type === 'numeric_scalar') window.SkillTreeControls?.numericEcho(answer);
       }
-      answers[q.question_id] = () => type === 'multiple_choice' ? controls.filter(c => c.checked).map(c => c.value) : type === 'single_choice' ? controls.find(c => c.checked)?.value || '' : controls[0].value;
+      answers[q.question_id] = () => type === 'multiple_choice' ? controls.filter(c => c.checked).map(c => c.value) : ['single_choice','fill_choice'].includes(type) ? controls.find(c => c.checked)?.value || '' : controls[0].value;
       for (const control of controls) control.addEventListener('input', () => storage.write(key, Object.fromEntries(Object.entries(answers).map(([id, read]) => [id, read()]))));
       form.append(fieldset);
     });
@@ -741,7 +744,7 @@
       content = garden.prepare(state.view);
       if (['error', 'running', 'budget_exhausted'].includes(state.view.page_state)) content.prepend(recoveryCard(state.view));
     } else content = garden.lesson(state.view);
-    garden.clearTeachingAids();
+    garden.clearTeachingAids?.();
     $('content').replaceChildren(content); busy(state.busy);
     if (state.liveLesson) garden.paintLive(state.liveLesson.frame);
   }
@@ -750,7 +753,8 @@
     if (lesson.kind==='ask' && (typeof lesson.question!=='string' || !lesson.question || lesson.question.length>4000)) return;
     state.liveLesson={...lesson,frame:null};
     garden.openLiveLesson(); render();
-    $('live-generation')?.scrollIntoView({block:'start',behavior:'instant'});
+    if (lesson.kind==='opening') window.scrollTo({top:0,behavior:'instant'});
+    else $('live-generation')?.scrollIntoView({block:'start',behavior:'instant'});
   }
   function finishInline(keepAnchor=false) {
     const kind=state.liveLesson?.kind;
@@ -759,7 +763,7 @@
     busy(false); render();
     // The canonical reply replaces the draft in the same conversation slot.
     // Preserve the viewport when it was on that draft, never scroll back from older history.
-    if (!keepAnchor || !bounds || bounds.bottom<=0 || bounds.top>=innerHeight) return;
+    if ((kind==='opening' && scrollY===0) || !keepAnchor || !bounds || bounds.bottom<=0 || bounds.top>=innerHeight) return;
     const replies=document.querySelectorAll(kind==='opening'?'.lesson-body':'.dialogue > .bubble.tutor');
     const final=replies[replies.length-1];
     if(final) window.scrollBy({top:final.getBoundingClientRect().top-bounds.top,behavior:'instant'});
@@ -778,13 +782,15 @@
     }
     const body = { request_id: uuid(), pending_input_id: identity.pending_input_id, draft_revision: identity.draft_revision, action, ...payload };
     if (['submit_answer', 'annotate_dispute', 'replace_assessment'].includes(action)) body.assessment_id = identity.assessment_id;
-    return write(base + '/resume', body, { ...options, grading: action === 'submit_answer', busyText: action === 'submit_answer' ? '正在评分、核查证据并诊断…' : action === 'replan' || action === 'confirm_profile' || action === 'adjust_plan' ? '正在核对范围与资料，准备学习计划…' : '正在完成这一步…' });
+    return write(base + '/resume', body, { ...options, grading: action === 'submit_answer', busyText: action === 'start_quiz' ? '正在准备本节小测…' : action === 'return_to_teaching' ? '正在恢复讲解和追问记录…' : action === 'submit_answer' ? '正在评分、核查证据并诊断…' : action === 'replan' || action === 'confirm_profile' || action === 'adjust_plan' ? '正在核对范围与资料，准备学习计划…' : '正在完成这一步…' });
   }
   async function followJob(initial) {
     const lesson=state.liveLesson?.projectId===initial.project_id?state.liveLesson:null;
     storage.write('active-job',{id:initial.id, lesson:lesson && {kind:lesson.kind,projectId:lesson.projectId,question:lesson.question}});
     const started = Date.now(); let job = initial;
-    const live = ['queued','running'].includes(job.state) ? window.SkillTreeLive?.watch(job.id,{onProgress:frame=>{
+    let wake, done=false;
+    const onDone=()=>{done=true;wake?.();};
+    const live = ['queued','running'].includes(job.state) ? window.SkillTreeLive?.watch(job.id,{onDone,onProgress:frame=>{
       if (!lesson || state.liveLesson!==lesson) return;
       lesson.frame=frame; garden.paintLive(frame);
     }}) : null;
@@ -792,7 +798,11 @@
     while (['queued', 'running'].includes(job.state)) {
       $('busy-text').textContent = job.state === 'queued' ? `正在排队 · 等待位置第 ${job.position} 位` : live?.label || '正在处理你的学习任务，进度会自动保存…';
       if (Date.now() - started > 1200000) throw new Error('任务仍在后台处理，稍后刷新页面可以继续查询。');
-      await new Promise(resolve => setTimeout(resolve, 1500));
+      if (!done) await new Promise(resolve=>{
+        const timer=setTimeout(resolve,Date.now()-started<750?450:1500);
+        wake=()=>{clearTimeout(timer);resolve();};
+      });
+      done=false; wake=null;
       const response = await get('/jobs/' + encodeURIComponent(job.id)); job = response.job;
     }
     storage.remove('active-job');
@@ -801,6 +811,9 @@
     } finally { live?.stop(); }
   }
   async function restoreJob() {
+    // A late empty lookup must never tear down a newer live lesson.
+    const initialSequence=state.loadSequence;
+    let ownsBusy=false;
     try {
       const saved = storage.read('active-job');
       let job;
@@ -810,23 +823,25 @@
         catch (error) { if (error.status === 404) storage.remove('active-job'); else throw error; }
       }
       if (!job) job = (await get('/jobs/active')).job;
-      if (!job) return;
+      if (!job || state.busy || initialSequence!==state.loadSequence) return;
+      ownsBusy=true;
       busy(true, '正在查询上次任务…');
       if (savedId===job.id && ['queued','running'].includes(job.state) && saved?.lesson?.projectId===job.project_id) startInline(saved.lesson);
       const completed = await followJob(job);
       if (completed.project_id && state.liveLesson?.projectId===completed.project_id && completed.result?.project_id===completed.project_id) {
         state.view=completed.result;
         if (state.liveLesson.kind==='ask' && list(state.view.conversation).at(-1)?.question===state.liveLesson.question)
-          storage.remove('question-'+completed.project_id);
+          storage.remove('question-'+completed.project_id+'-'+(state.view.review_node_id||state.view.current_node_id));
       } else if (completed.project_id) await loadProject(completed.project_id);
-      await refreshList();
+      refreshList().catch(()=>{});
+      if (completed.result?.feedback && allowed('open_lesson')) garden.afterWrite({action:'submit_answer'},state.view,state.view);
       if (state.liveLesson) finishInline(completed.status_code<400); else render();
       showMessage(completed.status_code < 400 ? '上次任务已处理，已读取保存的结果。' : '上次任务未完成，请查看当前步骤和恢复提示。', completed.status_code < 400 ? '' : 'warn');
     } catch (error) { showMessage(error.message || '任务状态暂时无法查询，请稍后刷新。', 'warn'); }
-    finally { if (state.liveLesson) finishInline(); else busy(false); }
+    finally { if(ownsBusy){if (state.liveLesson) finishInline(); else busy(false);} }
   }
   async function write(url, body, { method = 'POST', busyText, success = '', after = null, grading = false } = {}) {
-    if (state.busy) return; closeMenu(); state.grading = grading; busy(true, busyText); showMessage('');
+    if (state.busy) return; ++state.loadSequence; closeMenu(); state.grading = grading; busy(true, busyText); showMessage('');
     const sprout = window.SkillTreeControls?.grow(window.SkillTreeControls.pressed());
     // A silent client connection does not cancel or disprove the server's work.
     // Stop waiting for this response, then use the existing read-only recovery.
@@ -835,7 +850,7 @@
     state.pendingWrite = { url, body, method };
     try {
       if (projectId && method==='POST') {
-        if (url.endsWith('/begin')) startInline({kind:'opening',projectId});
+        if (url.endsWith('/begin') || body.action==='open_lesson') startInline({kind:'opening',projectId});
         else if (body.action==='ask') startInline({kind:'ask',projectId,question:body.question});
       }
       let response = await fetch(url, { method, headers: { 'Content-Type': 'application/json', Accept: 'application/json', ...(authSession?.csrf_token ? { 'X-CSRF-Token': authSession.csrf_token } : {}) }, body: JSON.stringify(body), signal: controller.signal });
@@ -857,8 +872,10 @@
       if (result?.project_id && !result.deleted) { state.id = result.project_id; state.view = result; storage.write('selection', { id: state.id, tab: state.tab }); }
       else if (state.id) await loadProject(state.id);
       garden.afterWrite(body, state.view, previousView);
-      $('modal').close(); await refreshList();
+      $('modal').close(); refreshList().catch(()=>{});
       if (state.liveLesson) finishInline(true); else render();
+      if (url==='/projects'||['confirm_profile','confirm_plan','submit_answer','return_to_teaching','return_to_current','start_quiz','replace_assessment'].includes(body.action))
+        window.scrollTo({top:0,behavior:'instant'});
       if (success) showMessage(success);
     } catch (error) {
       // A network error does not prove that the write failed. Read first and
@@ -980,21 +997,25 @@
         }
       }
     } catch { /* Standalone local V3 has no authenticated gateway. */ }
-    const initialRoute = location.hash;
-    render();
+    const projectRoute=location.hash.startsWith('#/p/');
+    if (!projectRoute) render();
+    else {
+      $('content').replaceChildren(el('p',{class:'notice',role:'status',text:'正在恢复学习进度…'}));
+      await garden.readRoute();
+    }
+    const initSequence=listSequence;
+    const hasSavedJob=Boolean(storage.read('active-job'));
+    if(hasSavedJob)await restoreJob();
     const loaded = await Promise.allSettled([get('/capabilities'), get('/material-packs'), get('/projects')]);
     if (loaded[0].status === 'fulfilled') state.capabilities = list(loaded[0].value);
     if (loaded[1].status === 'fulfilled') state.packs = list(Array.isArray(loaded[1].value) ? loaded[1].value : loaded[1].value?.packs);
-    if (loaded[2].status === 'fulfilled') state.projects = asProjects(loaded[2].value);
+    if (loaded[2].status === 'fulfilled') { if(initSequence===listSequence)state.projects = asProjects(loaded[2].value); }
     else showMessage('暂时无法连接学习服务。已保存的输入会留在本机，恢复连接后请刷新。', 'error');
-    const selection = storage.read('selection');
-    if (initialRoute.startsWith('#/p/') && selection?.id && selection.tab !== 'legacy') {
-      state.tab = 'current';
-      try { if (isLegacy()) await refreshList(); await loadProject(selection.id); } catch { state.id = null; state.view = null; storage.remove('selection'); }
-    }
-    render();
-    if (initialRoute) { history.replaceState(null, '', initialRoute); await garden.readRoute(); }
-    if (authSession?.csrf_token || storage.read('active-job')) await restoreJob();
+    if(state.busy)return;
+    if(!state.id && !projectRoute && location.hash==='#/garden' && !document.querySelector('#create-form:focus-within'))render();
+    else renderList();
+    if(!state.id && projectRoute)render();
+    if(authSession?.csrf_token&&!hasSavedJob)await restoreJob();
   }
   garden = window.SkillTreeGarden({el, button, chip, list, nodesFor, currentName, state, allowed, command,
     selectProject, projectMenu, tutorCard, quizCard, recoveryCard, objectiveFeedback, budgetCard,
